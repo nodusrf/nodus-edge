@@ -233,7 +233,7 @@ class Settings(BaseSettings):
     fm_kerchunk_filter_enabled: bool = True  # Filter courtesy tone kerchunks decoded as single-letter Morse
     p25_hallucination_filter_enabled: bool = True  # Filter known Whisper hallucinations (P25)
     fm_rtl_device_index: int = 0  # RTL-SDR device index
-    fm_gain: str = "40"  # RTL-SDR gain ("auto" or numeric value)
+    fm_gain: str = "28"  # RTL-SDR gain ("auto" or numeric value)
 
     @field_validator("fm_gain", "aprs_gain", mode="after")
     @classmethod
@@ -305,7 +305,7 @@ class Settings(BaseSettings):
     fm_airband_binary: str = "rtl_airband"  # Path to RTLSDR-Airband binary
     fm_airband_fft_size: int = 4096  # FFT size for channelization
     fm_airband_center_freq_hz: int = 0  # Center freq override (0 = auto-calculate from freq list)
-    fm_airband_squelch_snr_db: float = 6.0  # Per-channel squelch SNR threshold in dB (0 = auto)
+    fm_airband_squelch_snr_db: float = 9.7  # Per-channel squelch SNR threshold in dB (0 = auto)
     fm_airband_min_mp3_bytes: int = 4000  # Discard MP3s smaller than this (noise filter)
     fm_airband_keep_mp3: bool = True  # Keep source MP3 for pipeline audio embedding
     fm_audio_retention_hours: int = 48  # Delete WAV/MP3 older than this (edge buffer)

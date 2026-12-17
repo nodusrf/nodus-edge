@@ -1059,7 +1059,7 @@ def ask_sdr_device(args) -> dict:
     if args.non_interactive:
         return {
             "device_index": args.sdr_device if args.sdr_device is not None else 0,
-            "gain": args.sdr_gain if args.sdr_gain is not None else 40,
+            "gain": args.sdr_gain if args.sdr_gain is not None else 28,
         }
 
     print()
@@ -1073,8 +1073,8 @@ def ask_sdr_device(args) -> dict:
     if not devices:
         warn("No RTL-SDR devices detected via USB.")
         info("Make sure your dongle is plugged in before starting the containers.")
-        info("Using default: device index 0, gain 40")
-        return {"device_index": 0, "gain": 40}
+        info("Using default: device index 0, gain 28")
+        return {"device_index": 0, "gain": 28}
 
     if len(devices) == 1:
         info(f"Found 1 RTL-SDR: {devices[0]}")
@@ -1093,7 +1093,7 @@ def ask_sdr_device(args) -> dict:
         except ValueError:
             device_index = 0
 
-    gain = prompt("Gain level (0-49 dB, or 'auto')", default="40")
+    gain = prompt("Gain level (0-49 dB, or 'auto')", default="28")
 
     return {
         "device_index": device_index,
@@ -1112,7 +1112,7 @@ RF_PRESETS = {
 }
 
 
-def scan_noise_floor(device_index: int = 0, gain: str = "40") -> dict | None:
+def scan_noise_floor(device_index: int = 0, gain: str = "28") -> dict | None:
     """Scan 2m band with rtl_power to measure noise floor.
 
     Runs a quick sweep of 144-148 MHz and computes the 25th-percentile
@@ -1201,7 +1201,7 @@ def classify_noise_floor(powers: list) -> dict:
 def ask_rf_environment(args, sdr_config: dict | None = None) -> dict:
     """Set squelch defaults. No user prompt. Tunable via .env later."""
     squelch = args.squelch if args.squelch is not None else 15
-    return {"squelch_threshold": squelch, "airband_squelch_snr_db": 5.0}
+    return {"squelch_threshold": squelch, "airband_squelch_snr_db": 9.7}
 
 
 # ---------------------------------------------------------------------------
@@ -1364,9 +1364,9 @@ def generate_env(output_dir: Path, config: dict) -> str:
         whisper_api_url=config.get("whisper_api_url", ""),
         transcription_enabled="true" if config.get("whisper_api_url") else "false",
         whisper_model=config.get("whisper_model", "base"),
-        gain=config.get("gain", 40),
+        gain=config.get("gain", 28),
         squelch_threshold=config.get("squelch_threshold", 30),
-        airband_squelch_snr_db=config.get("airband_squelch_snr_db", 6.0),
+        airband_squelch_snr_db=config.get("airband_squelch_snr_db", 9.7),
     )
 
 
@@ -1513,7 +1513,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--server", help="NodusNet server URL (empty string = standalone)")
     parser.add_argument("--api-key", help="NodusNet API key")
     parser.add_argument("--sdr-device", type=int, help="RTL-SDR device index (default: 0)")
-    parser.add_argument("--sdr-gain", help="RTL-SDR gain (0-49 or 'auto', default: 40)")
+    parser.add_argument("--sdr-gain", help="RTL-SDR gain (0-49 or 'auto', default: 28)")
     parser.add_argument("--squelch", type=int, help="Squelch threshold override (default: 30)")
     parser.add_argument("--auto-squelch", action="store_true",
                         help="Auto-detect squelch by scanning noise floor (requires rtl_power)")
