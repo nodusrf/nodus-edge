@@ -141,8 +141,9 @@ class FMPipeline:
         self._recent_texts: deque = deque(maxlen=20)
         self._cross_segment_dedup_threshold = 3  # Suppress after 3 identical in a row
 
-        # Segment callbacks (e.g., dashboard store)
+        # Dashboard callbacks for passed segments and compact dropped-open activity.
         self._segment_callbacks: List[Callable] = []
+        self._dropped_open_callbacks: List[Callable] = []
 
         # Per-segment validation warning tracker (rolling 1-hour window)
         # {code: [(timestamp, count_delta), ...]}

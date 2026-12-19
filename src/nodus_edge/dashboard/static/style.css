@@ -348,6 +348,43 @@ body {
     border-radius: 4px;
 }
 
+/* Filtered squelch opens */
+.dropped-opens-lane {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--yellow);
+    border-radius: 8px;
+    padding: 12px 16px;
+    margin-bottom: 16px;
+}
+
+.dropped-opens-title {
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    margin-bottom: 8px;
+    text-transform: uppercase;
+}
+
+.dropped-open-row {
+    align-items: center;
+    border-top: 1px solid var(--border);
+    color: var(--text-secondary);
+    display: flex;
+    flex-wrap: wrap;
+    font-size: 13px;
+    gap: 10px;
+    padding: 8px 0;
+}
+
+.dropped-open-freq {
+    color: var(--freq);
+    font-family: monospace;
+    font-weight: 600;
+    min-width: 100px;
+}
+
 /* APRS packet cards */
 .segment-card.aprs {
     border-left: 3px solid #0ea5e9;

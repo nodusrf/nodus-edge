@@ -257,6 +257,43 @@
             + '<div class="segment-footer">' + footerHtml + '</div>';
     }
 
+    function renderDroppedOpens(rows) {
+        const lane = document.getElementById('dropped-opens-lane');
+        const list = document.getElementById('dropped-opens-list');
+        const count = document.getElementById('dropped-opens-count');
+        if (!lane || !list || !count) return;
+        lane.hidden = rows.length === 0;
+        count.textContent = rows.length ? '(' + rows.length + ')' : '';
+        list.innerHTML = rows.map(function (row) {
+            const duration = row.typical_duration_seconds == null
+                ? '--' : row.typical_duration_seconds.toFixed(1) + 's typical';
+            const play = row.example_audio_filename
+                ? '<button class="play-btn dropped-open-play">&#9654; Example</button>' : '';
+            return '<div class="dropped-open-row">'
+                + '<span class="dropped-open-freq">' + row.frequency_mhz.toFixed(3) + ' MHz</span>'
+                + '<span>' + row.count + ' opens</span><span>' + duration + '</span>'
+                + '<span>' + escapeHtml(row.drop_reason) + '</span>'
+                + '<span>last ' + timeAgo(row.last_open) + '</span>' + play + '</div>';
+        }).join('');
+        Array.from(list.querySelectorAll('.dropped-open-play')).forEach(function (button, index) {
+            const row = rows[index];
+            button.addEventListener('click', function () {
+                playAudioFile(this, row.example_audio_filename);
+            });
+        });
+    }
+
+    async function refreshDroppedOpens() {
+        try {
+            const resp = await fetch('/api/dropped-opens');
+            if (!resp.ok) return;
+            const data = await resp.json();
+            renderDroppedOpens(data.dropped_opens || []);
+        } catch (err) {
+            console.error('Dropped opens load error:', err);
+        }
+    }
+
     function addSegmentToFeed(seg) {
         const feedList = document.getElementById('feed-list');
         const empty = document.getElementById('feed-empty');
@@ -2988,6 +3025,7 @@
     // Boot
     fetchConfig();
     loadInitialSegments();
+    refreshDroppedOpens();
     connectSSE();
     refreshStatus();
     checkVersion();
@@ -3007,6 +3045,7 @@
     // Periodic refresh for non-live tabs + warnings
     setInterval(() => {
         refreshWarnings();
+        refreshDroppedOpens();
         const activeTab = document.querySelector('.tab-btn.active');
         if (activeTab) {
             const tab = activeTab.dataset.tab;

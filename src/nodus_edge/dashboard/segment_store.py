@@ -37,6 +37,7 @@ class SegmentStore:
     def __init__(self, max_segments: int = 500):
         self._max_segments = max_segments
         self._segments: deque = deque(maxlen=max_segments)
+        self._dropped_opens: deque = deque(maxlen=max_segments)
         self._lock = Lock()
 
         # Frequency stats: freq_hz -> {last_heard, count, callsigns}
@@ -125,6 +126,56 @@ class SegmentStore:
 
         # Broadcast to SSE clients (non-blocking)
         self._broadcast_sse(segment_data)
+
+    def add_dropped_open(self, open_data: Dict[str, Any]) -> None:
+        """Record a quality-filtered open without adding it to the passed feed."""
+        with self._lock:
+            self._dropped_opens.append(open_data)
+
+    def get_dropped_opens(self, window_seconds: int = 3600) -> List[Dict[str, Any]]:
+        """Group recent dropped opens by frequency and rejection reason."""
+        cutoff = datetime.now(timezone.utc).timestamp() - window_seconds
+        grouped: Dict[tuple, Dict[str, Any]] = {}
+        with self._lock:
+            opens = list(self._dropped_opens)
+        for open_data in opens:
+            timestamp = open_data.get("timestamp")
+            try:
+                opened_at = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            except (AttributeError, ValueError):
+                continue
+            if opened_at.timestamp() < cutoff:
+                continue
+            frequency_hz = open_data.get("frequency_hz")
+            drop_reason = open_data.get("drop_reason") or "dropped"
+            if not frequency_hz:
+                continue
+            key = (frequency_hz, drop_reason)
+            row = grouped.setdefault(key, {
+                "frequency_hz": frequency_hz,
+                "frequency_mhz": frequency_hz / 1_000_000,
+                "drop_reason": drop_reason,
+                "count": 0,
+                "durations": [],
+                "last_open": timestamp,
+                "example_audio_filename": open_data.get("audio_filename"),
+            })
+            row["count"] += 1
+            duration = open_data.get("duration_seconds")
+            if isinstance(duration, (int, float)):
+                row["durations"].append(duration)
+            if opened_at > datetime.fromisoformat(row["last_open"].replace("Z", "+00:00")):
+                row["last_open"] = timestamp
+            if not row["example_audio_filename"] and open_data.get("audio_filename"):
+                row["example_audio_filename"] = open_data["audio_filename"]
+        rows = []
+        for row in grouped.values():
+            durations = row.pop("durations")
+            row["typical_duration_seconds"] = round(
+                sum(durations) / len(durations), 1
+            ) if durations else None
+            rows.append(row)
+        return sorted(rows, key=lambda row: row["last_open"], reverse=True)
 
     def get_segments(self, limit: int = 50, offset: int = 0) -> List[Dict[str, Any]]:
         """Get recent segments from the ring buffer."""
