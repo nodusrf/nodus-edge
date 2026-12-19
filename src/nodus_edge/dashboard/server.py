@@ -11,8 +11,9 @@ Runs as a daemon thread alongside the FM pipeline.
 
 import asyncio
 import json
-import secrets
-from datetime import datetime, timezone
+import os
+import subprocess
+import time
 from pathlib import Path
 from threading import Thread
 from typing import Dict, Optional
@@ -20,13 +21,75 @@ from typing import Dict, Optional
 import structlog
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .segment_store import SegmentStore
 from .sync_cache import SyncCache
 
-logger = structlog.get_logger(__name__)
+logger = structlog.get_logger()
+
+HOST_CAPTURES = "/var/lib/nodus-edge/captures"
+CONTAINER_CAPTURES = "/data/captures/"
+
+
+def detect_runtime() -> str:
+    """Runtime serving this page: explicit env, else /.dockerenv, else host."""
+    forced = os.environ.get("NODUS_EDGE_RUNTIME", "").strip().lower()
+    if forced in {"host", "container"}:
+        return forced
+    if Path("/.dockerenv").exists():
+        return "container"
+    return "host"
+
+
+def restart_host_service(_argv=None) -> int:
+    """Restart the host receiver unit. Tests replace this function."""
+    argv = ["systemctl", "restart", "nodus-edge.service"]
+    subprocess.run(argv, check=False)
+    return 0
+
+
+def container_restart_signal() -> Path:
+    return Path("/data/.restart-signal")
+
+
+def runtime_page(html: str, runtime: str) -> str:
+    """Swap restart, log, and help copy for the runtime serving the page."""
+    html = html.replace("Container Logs", "Receiver log")
+    if runtime == "host":
+        html = html.replace("Restart Container", "Restart receiver")
+        html = html.replace(
+            "Audio files are stored in <code>/data/captures/</code> inside the container. "
+            "WAV files are kept for playback from the Live Feed tab. MP3 source files from "
+            "RTLSDR-Airband are deleted after conversion unless "
+            "<code>NODUS_EDGE_FM_AIRBAND_KEEP_MP3=true</code> is set.",
+            "Audio files are stored in <code>/var/lib/nodus-edge/captures</code> on the host. "
+            "WAV files are kept for playback from the Live Feed tab. MP3s are kept.",
+        )
+        html = html.replace(
+            "The capture directory is volume-mounted from the host, so files persist across container restarts.",
+            "Files stay on the host across receiver restarts.",
+        )
+        html = html.replace(
+            "Clicking \"Apply\" restarts only the airband subprocess &mdash; it takes about 2 seconds and does not restart the container.",
+            "Clicking \"Apply\" restarts only the airband subprocess &mdash; it takes about 2 seconds and does not restart the receiver.",
+        )
+        html = html.replace(
+            "If you changed frequencies, restart the container from the Settings tab.",
+            "If you changed frequencies, Restart receiver from the Settings tab.",
+        )
+        html = html.replace("restart the container", "Restart receiver")
+        confirm = "Restart the receiver? The receiver restart interrupts scanning."
+    else:
+        html = html.replace("Restart Container", "Restart container")
+        confirm = "Restart the container? The container restart interrupts scanning."
+    blob = json.dumps({"runtime": runtime, "confirm": confirm})
+    html = html.replace(
+        '<script src="/static/app.js"></script>',
+        f'<script>window.NODUS_RUNTIME = {blob};</script>\n<script src="/static/app.js"></script>',
+    )
+    return html
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -633,12 +696,20 @@ def create_app() -> FastAPI:
 
     @app.post("/api/restart", dependencies=[Depends(_require_dashboard_token)])
     async def request_restart():
-        """Write a restart signal file for the container entrypoint to detect."""
-        signal_path = Path("/data/.restart-signal")
+        """Restart the process that is serving this page.
+
+        Container installs still write the entrypoint signal file. Host installs
+        restart nodus-edge.service. The dashboard button posts this same URL.
+        """
+        runtime = detect_runtime()
         try:
+            if runtime == "host":
+                restart_host_service(["systemctl", "restart", "nodus-edge.service"])
+                return JSONResponse({"status": "host service restart requested", "target": "host"})
+            signal_path = container_restart_signal()
             signal_path.parent.mkdir(parents=True, exist_ok=True)
             signal_path.write_text("restart requested from dashboard")
-            return JSONResponse({"status": "restart signal written"})
+            return JSONResponse({"status": "restart signal written", "target": "container"})
         except Exception as e:
             return JSONResponse({"error": str(e)}, status_code=500)
 
@@ -1305,7 +1376,8 @@ def create_app() -> FastAPI:
         """Serve the dashboard SPA."""
         index_path = STATIC_DIR / "index.html"
         if index_path.exists():
-            return HTMLResponse(index_path.read_text())
+            html = runtime_page(index_path.read_text(), detect_runtime())
+            return HTMLResponse(html)
         return HTMLResponse("<h1>Dashboard files not found</h1>", status_code=500)
 
     # Mount static files for CSS/JS

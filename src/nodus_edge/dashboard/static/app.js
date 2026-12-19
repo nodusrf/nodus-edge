@@ -1048,7 +1048,9 @@
 
     // Restart button
     document.getElementById('restart-btn').addEventListener('click', async function () {
-        if (!confirm('Restart the container? This will briefly interrupt scanning.')) return;
+        var confirmText = (window.NODUS_RUNTIME && window.NODUS_RUNTIME.confirm)
+            || 'Restart the container? The container restart interrupts scanning.';
+        if (!confirm(confirmText)) return;
         try {
             await authFetch('/api/restart', { method: 'POST' });
             this.textContent = 'Signal sent';
