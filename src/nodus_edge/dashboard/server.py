@@ -1376,7 +1376,8 @@ def create_app() -> FastAPI:
         """Serve the dashboard SPA."""
         index_path = STATIC_DIR / "index.html"
         if index_path.exists():
-            return HTMLResponse(index_path.read_text())
+            html = runtime_page(index_path.read_text(), detect_runtime())
+            return HTMLResponse(html)
         return HTMLResponse("<h1>Dashboard files not found</h1>", status_code=500)
 
     # Mount static files for CSS/JS
