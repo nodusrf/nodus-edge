@@ -1,11 +1,14 @@
 """Dropped squelch opens are grouped for the dashboard without entering the feed."""
 
 from datetime import datetime, timedelta, timezone
+import inspect
 
 from fastapi.testclient import TestClient
 
 from nodus_edge.dashboard import server
 from nodus_edge.dashboard.segment_store import SegmentStore
+from nodus_edge.fm_pipeline import FMPipeline
+from nodus_edge.main import EdgeDaemon
 
 
 def test_dropped_opens_collapse_by_frequency_and_reason_and_keep_one_example(monkeypatch):
@@ -66,3 +69,11 @@ def test_dropped_open_rows_render_single_playable_example_in_the_opened_lane():
     assert "function renderDroppedOpens" in app_js
     assert "example_audio_filename" in app_js
     assert "playAudioFile(this, row.example_audio_filename)" in app_js
+
+
+def test_quality_filter_rejection_is_recorded_in_the_dashboard_store():
+    process_source = inspect.getsource(FMPipeline.process_recording)
+    daemon_source = inspect.getsource(EdgeDaemon._start_fm_mode)
+
+    assert "self._note_dropped_open(metadata, rejection_reason, recording_path.name)" in process_source
+    assert "self.pipeline.register_dropped_open_callback(store.add_dropped_open)" in daemon_source
