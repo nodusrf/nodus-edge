@@ -13,7 +13,7 @@ import base64
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Any, List, Optional, Tuple
 from uuid import uuid4
@@ -452,6 +452,7 @@ class FMPipeline:
             )
             self._filtered_count += 1
             self._hallucination_count += 1
+            self._note_dropped_open(metadata, rejection_reason, recording_path.name)
             return None
 
         if morse_detected and (whisper_is_hallucination or not (transcription and transcription.text)):
