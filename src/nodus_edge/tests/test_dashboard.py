@@ -9,7 +9,8 @@ from nodus_edge.dashboard.server import create_app
 
 def _client(monkeypatch, runtime: str) -> TestClient:
     monkeypatch.setenv("NODUS_EDGE_RUNTIME", runtime)
-    return TestClient(create_app())
+    # No dashboard token: mutative routes accept loopback clients only.
+    return TestClient(create_app(), client=("127.0.0.1", 50000))
 
 
 def test_host_settings_restart_copy_and_restarts_host_service(monkeypatch, tmp_path):
