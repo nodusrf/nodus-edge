@@ -21,7 +21,7 @@ from typing import Dict, Optional
 import structlog
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .segment_store import SegmentStore
@@ -75,6 +75,11 @@ def runtime_page(html: str, runtime: str) -> str:
             "Clicking \"Apply\" restarts only the airband subprocess &mdash; it takes about 2 seconds and does not restart the container.",
             "Clicking \"Apply\" restarts only the airband subprocess &mdash; it takes about 2 seconds and does not restart the receiver.",
         )
+        html = html.replace(
+            "If you changed frequencies, restart the container from the Settings tab.",
+            "If you changed frequencies, Restart receiver from the Settings tab.",
+        )
+        html = html.replace("restart the container", "Restart receiver")
         confirm = "Restart the receiver? The receiver restart interrupts scanning."
     else:
         html = html.replace("Restart Container", "Restart container")

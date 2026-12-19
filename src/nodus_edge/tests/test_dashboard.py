@@ -4,17 +4,12 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from nodus_edge.dashboard.server import create_dashboard_app
-
-
-class _Cache:
-    gateway_url = ""
+from nodus_edge.dashboard.server import create_app
 
 
 def _client(monkeypatch, runtime: str) -> TestClient:
     monkeypatch.setenv("NODUS_EDGE_RUNTIME", runtime)
-    app = create_dashboard_app(cache=_Cache())
-    return TestClient(app)
+    return TestClient(create_app())
 
 
 def test_host_settings_restart_copy_and_restarts_host_service(monkeypatch, tmp_path):
