@@ -33,6 +33,18 @@ HOST_CAPTURES = "/var/lib/nodus-edge/captures"
 CONTAINER_CAPTURES = "/data/captures/"
 
 
+def _segment_without_embedded_audio(segment: dict) -> dict:
+    """Copy a segment for the list poll, dropping inline MP3 bytes."""
+    audio = segment.get("audio")
+    if not isinstance(audio, dict) or "audio_data_base64" not in audio:
+        return segment
+    listed = dict(segment)
+    listed_audio = dict(audio)
+    listed_audio.pop("audio_data_base64", None)
+    listed["audio"] = listed_audio
+    return listed
+
+
 def detect_runtime() -> str:
     """Runtime serving this page: explicit env, else /.dockerenv, else host."""
     forced = os.environ.get("NODUS_EDGE_RUNTIME", "").strip().lower()
@@ -267,10 +279,18 @@ def create_app() -> FastAPI:
 
     @app.get("/api/segments")
     async def get_segments(limit: int = 50, offset: int = 0):
-        """Get recent segments from the ring buffer."""
+        """Get recent segments from the ring buffer.
+
+        The live poll is metadata only. Embedded MP3 bytes stay on the
+        stored segment for internal transport and other readers; playback
+        loads the clip from /api/audio/{filename}.
+        """
         if _store is None:
             return JSONResponse({"error": "Store not initialized"}, status_code=503)
-        segments = _store.get_segments(limit=limit, offset=offset)
+        segments = [
+            _segment_without_embedded_audio(segment)
+            for segment in _store.get_segments(limit=limit, offset=offset)
+        ]
         return JSONResponse({"segments": segments, "count": len(segments)})
 
     @app.get("/api/frequencies")
