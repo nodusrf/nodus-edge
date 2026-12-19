@@ -718,6 +718,27 @@ class FMPipeline:
         """Register a callback invoked with each emitted segment dict."""
         self._segment_callbacks.append(callback)
 
+    def register_dropped_open_callback(self, callback: Callable) -> None:
+        """Register a callback for opens rejected before they become segments."""
+        self._dropped_open_callbacks.append(callback)
+
+    def _note_dropped_open(self, metadata: dict, reason: str, audio_filename: str) -> None:
+        """Tell dashboard listeners about one filtered open. Does not change the filter."""
+        if not self._dropped_open_callbacks:
+            return
+        payload = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "frequency_hz": metadata.get("frequency_hz"),
+            "duration_seconds": metadata.get("duration_seconds"),
+            "drop_reason": reason,
+            "audio_filename": audio_filename,
+        }
+        for callback in self._dropped_open_callbacks:
+            try:
+                callback(payload)
+            except Exception as exc:
+                logger.debug("Dropped open callback error", error=str(exc))
+
     def _build_whisper_prompt(self, frequency_hz: int) -> str:
         """
         Build a Whisper initial_prompt for ham radio callsign recognition.
