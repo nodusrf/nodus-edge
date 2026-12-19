@@ -2183,11 +2183,39 @@
 
     const WARNING_ICON_SVG = '<svg class="warning-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>';
 
+    let _warningsDismissed = false;
+
+    // rtl_airband logs "channel 145.115 MHz is outside of SDR operating bandwidth ..."
+    var BANDWIDTH_LINE = /channel\s+(\d+\.\d+)\s*MHz\s+is outside of SDR operating bandwidth/i;
+
+    function bandwidthWarningsFromStderr(lines) {
+        var seen = {};
+        var freqs = [];
+        (lines || []).forEach(function (line) {
+            var match = String(line).match(BANDWIDTH_LINE);
+            if (!match || seen[match[1]]) return;
+            seen[match[1]] = true;
+            freqs.push(match[1]);
+        });
+        return freqs;
+    }
+
     async function refreshWarnings() {
         try {
             const resp = await fetch('/api/warnings');
             if (!resp.ok) return;
             const data = await resp.json();
+            var bandwidthFreqs = [];
+            try {
+                const sdrResp = await fetch('/api/sdr-config');
+                if (sdrResp.ok) {
+                    const sdr = await sdrResp.json();
+                    bandwidthFreqs = bandwidthWarningsFromStderr(sdr.recent_stderr);
+                }
+            } catch (e) {
+                // stderr is optional; startup warnings still render
+            }
+            data.bandwidth_freqs = bandwidthFreqs;
             renderWarnings(data);
         } catch (e) {
             // silent
@@ -2199,10 +2227,16 @@
         const list = document.getElementById('warnings-list');
         if (!banner || !list) return;
 
+        if (_warningsDismissed) {
+            banner.style.display = 'none';
+            return;
+        }
+
         const startup = data.startup || [];
         const segIssues = data.segment_issues || {};
         const alerts = data.alerts || [];
-        const hasContent = startup.length > 0 || Object.keys(segIssues).length > 0 || alerts.length > 0;
+        const bandwidthFreqs = data.bandwidth_freqs || [];
+        const hasContent = startup.length > 0 || Object.keys(segIssues).length > 0 || alerts.length > 0 || bandwidthFreqs.length > 0;
 
         if (!hasContent) {
             banner.style.display = 'none';
@@ -2265,8 +2299,28 @@
                 + '</div>';
         });
 
+        // Receiver-logged channels outside the current center and bandwidth.
+        // Intentional edge channels stay listed while recent_stderr names them.
+        if (bandwidthFreqs.length > 0) {
+            html += '<div class="warning-row severity-warning">'
+                + WARNING_ICON_SVG
+                + '<span class="warning-message">'
+                + escHtml(bandwidthFreqs.join(', ') + ' MHz')
+                + ' are outside the current center and bandwidth'
+                + '</span>'
+                + '</div>';
+        }
+
         list.innerHTML = html;
         banner.style.display = 'block';
+    }
+
+    const warningsDismissBtn = document.getElementById('warnings-dismiss-btn');
+    if (warningsDismissBtn) {
+        warningsDismissBtn.addEventListener('click', function () {
+            _warningsDismissed = true;
+            document.getElementById('warnings-banner').style.display = 'none';
+        });
     }
 
     function escHtml(s) {
