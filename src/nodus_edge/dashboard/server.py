@@ -10,6 +10,7 @@ Runs as a daemon thread alongside the FM pipeline.
 """
 
 import asyncio
+import ipaddress
 import json
 import os
 import subprocess
@@ -102,6 +103,11 @@ def runtime_page(html: str, runtime: str) -> str:
         '<script src="/static/app.js"></script>',
         f'<script>window.NODUS_RUNTIME = {blob};</script>\n<script src="/static/app.js"></script>',
     )
+    if _dashboard_token:
+        html = html.replace(
+            "Dashboard writes are restricted to loopback clients",
+            "Dashboard writes are protected by a token",
+        )
     return html
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -128,20 +134,51 @@ _auto_dump_sent: bool = False  # one-shot: only auto-send one dump per container
 _pending_notifications: list = []  # Server-pushed notifications from NodusRF
 
 
-def _require_dashboard_token(request: Request):
-    """Dependency: reject mutative requests unless a valid dashboard token is provided.
+def _client_is_loopback(request: Request) -> bool:
+    """True when the peer address is an IPv4 or IPv6 loopback address."""
+    host = request.client.host if request.client else ""
+    if host.startswith("["):
+        host = host[1:].split("]", 1)[0]
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
-    When no NODUS_EDGE_DASHBOARD_TOKEN is set, the dashboard is open (localhost only).
-    """
-    if not _dashboard_token:
-        return  # No token configured — allow all (local dashboard)
-    auth = request.headers.get("Authorization", "")
-    if auth == f"Bearer {_dashboard_token}":
+
+def _loopback_write_allowed(request: Request) -> None:
+    """No token configured: mutative routes accept loopback peers only."""
+    if _client_is_loopback(request):
         return
-    # Also accept ?token= query param for simple browser forms
-    if request.query_params.get("token") == _dashboard_token:
+    raise HTTPException(
+        status_code=403,
+        detail="Dashboard writes are restricted to loopback clients",
+    )
+
+
+def _bearer_write_allowed(request: Request, token: str) -> None:
+    """Token configured: require the bearer token or the ?token= query param."""
+    auth = request.headers.get("Authorization") or ""
+    if auth == f"Bearer {token}":
+        return
+    if request.query_params.get("token") == token:
         return
     raise HTTPException(status_code=401, detail="Dashboard token required")
+
+
+def _require_dashboard_token(request: Request):
+    """Dependency: reject mutative requests unless the caller may write.
+
+    With NODUS_EDGE_DASHBOARD_TOKEN set, require that bearer token (or ?token=).
+    With no token, allow only loopback clients. The dashboard listens beyond
+    loopback, so an unset token must not leave writes open on the network.
+    Header lookup stays inside the token branch: a client may send an empty
+    Authorization value, and that must not change the no-token decision.
+    """
+    token = _dashboard_token
+    if token:
+        _bearer_write_allowed(request, token)
+        return
+    _loopback_write_allowed(request)
 
 
 def _maybe_auto_dump():
