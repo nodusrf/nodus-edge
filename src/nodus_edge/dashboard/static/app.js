@@ -146,9 +146,9 @@
         const repeater = rfChannel.repeater_callsign || '';
         const transcription = seg.transcription || {};
         const text = transcription.text || '';
-        const duration = (seg.audio || {}).duration_seconds;
+        const audio = seg.audio || {};
+        const duration = audio.duration_seconds;
         const callsigns = seg.detected_callsigns || [];
-        const audioBase64 = (seg.audio || {}).audio_data_base64 || '';
         const signalType = seg.signal_type || '';
         const timestamp = formatTime(seg.timestamp);
 
@@ -163,10 +163,10 @@
             : '<span class="audio-only">[Audio only]</span>';
 
         var footerHtml = '';
-        var hasAudio = !!audioBase64;
+        var hasAudio = !!audio.filename;
         if (hasAudio) {
             var btnId = 'play-' + (seg.segment_id || Math.random().toString(36).slice(2));
-            footerHtml += '<button class="play-btn" id="' + btnId + '" data-audio="' + audioBase64 + '">&#9654; Play</button>';
+            footerHtml += '<button class="play-btn" id="' + btnId + '">&#9654; Play</button>';
             footerHtml += '<span class="speed-slot"></span>';
         }
         if (callsigns.length > 0) {
@@ -183,7 +183,7 @@
 
         if (hasAudio) {
             card.querySelector('.play-btn').addEventListener('click', function () {
-                playAudio(this, audioBase64);
+                playAudioFile(this, audio.filename);
             });
             var slot = card.querySelector('.speed-slot');
             if (slot) slot.appendChild(buildSpeedSelect());
