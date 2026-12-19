@@ -14,6 +14,7 @@ import json
 import os
 import subprocess
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from threading import Thread
 from typing import Dict, Optional
@@ -517,26 +518,12 @@ def create_app() -> FastAPI:
         log_path = os.environ.get("NODUS_EDGE_LOG_PATH", "/proc/1/fd/1")
 
         async def log_generator():
-            # Send backlog (last 200 lines) before any line written after connect.
-            try:
-                proc_backlog = await asyncio.create_subprocess_exec(
-                    "tail", "-n", "200", log_path,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.DEVNULL,
-                )
-                stdout, _ = await proc_backlog.communicate()
-                for line in stdout.decode(errors="replace").splitlines():
-                    event = json.dumps({
-                        "line": line,
-                        "ts": datetime.now(timezone.utc).isoformat(),
-                    })
-                    yield f"data: {event}\n\n"
-            except Exception:
-                pass
-
-            # Stream live lines
+            # One follow from the last 200 lines. A separate backlog dump then
+            # a second tail -n 0 does not deliver lines written after connect:
+            # the dump blocks the generator and the follow starts too late.
+            # stdbuf keeps tail from block-buffering that pipe.
             proc = await asyncio.create_subprocess_exec(
-                "tail", "-f", "-n", "0", log_path,
+                "stdbuf", "-oL", "tail", "-n", "200", "-f", log_path,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
             )
