@@ -1,7 +1,5 @@
 """Dashboard copy and restart follow the runtime serving the page."""
 
-import json
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,6 +19,7 @@ def _client(monkeypatch, runtime: str) -> TestClient:
 
 def test_host_settings_restart_copy_and_restarts_host_service(monkeypatch, tmp_path):
     calls = []
+    signal = tmp_path / ".restart-signal"
 
     def fake_systemctl(argv):
         calls.append(argv)
@@ -28,6 +27,9 @@ def test_host_settings_restart_copy_and_restarts_host_service(monkeypatch, tmp_p
 
     monkeypatch.setattr(
         "nodus_edge.dashboard.server.restart_host_service", fake_systemctl
+    )
+    monkeypatch.setattr(
+        "nodus_edge.dashboard.server.container_restart_signal", lambda: signal
     )
     client = _client(monkeypatch, "host")
     html = client.get("/").text
@@ -42,7 +44,7 @@ def test_host_settings_restart_copy_and_restarts_host_service(monkeypatch, tmp_p
     resp = client.post("/api/restart")
     assert resp.status_code == 200
     assert calls == [["systemctl", "restart", "nodus-edge.service"]]
-    assert not Path("/data/.restart-signal").exists() or True
+    assert not signal.exists()
     body = resp.json()
     assert body.get("target") == "host"
 
