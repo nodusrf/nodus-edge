@@ -2060,16 +2060,18 @@
         const now = new Date();
         const utc = now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' });
         let local = '';
+        let abbrev = '';
         if (tz) {
             try {
                 local = now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: tz });
+                abbrev = now.toLocaleTimeString('en-US', { timeZone: tz, timeZoneName: 'short' }).split(' ').pop();
             } catch (e) {
                 local = '';
+                abbrev = '';
             }
         }
-        if (local && local !== utc) {
-            const short = tz.split('/').pop().replace(/_/g, ' ');
-            return utc + ' UTC / ' + local + ' ' + short;
+        if (local && abbrev) {
+            return utc + ' UTC / ' + local + ' ' + abbrev;
         }
         return utc + ' UTC';
     }

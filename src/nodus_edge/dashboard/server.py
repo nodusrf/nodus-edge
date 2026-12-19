@@ -42,6 +42,34 @@ _node_id: str = "unknown"
 _squelch_snr: float = 9.7
 _timezone: str = ""
 _metro: str = ""
+
+
+def _host_iana_zone() -> str:
+    """Return the host IANA zone, or "" when it is not a known zone name."""
+    try:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    except ImportError:  # pragma: no cover
+        return ""
+    try:
+        local = datetime.now().astimezone()
+    except Exception:
+        return ""
+    key = getattr(local.tzinfo, "key", None)
+    if not key:
+        return ""
+    try:
+        ZoneInfo(key)
+    except ZoneInfoNotFoundError:
+        return ""
+    return key
+
+
+def _resolved_timezone() -> str:
+    """Configured IANA zone, or the host zone when the setting is empty."""
+    configured = (_timezone or "").strip()
+    if configured:
+        return configured
+    return _host_iana_zone()
 _env_path: Optional[Path] = None
 _startup_warnings: list = []
 _get_segment_warnings = None  # callable returning {code: {count, last_seen}}
@@ -323,7 +351,7 @@ def create_app() -> FastAPI:
     @app.get("/api/config")
     async def get_config():
         """Return node config for the dashboard client."""
-        return JSONResponse({"timezone": _timezone, "node_id": _node_id, "metro": _metro})
+        return JSONResponse({"timezone": _resolved_timezone(), "node_id": _node_id, "metro": _metro})
 
     @app.get("/api/warnings")
     async def get_warnings():
