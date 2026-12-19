@@ -509,14 +509,18 @@ def create_app() -> FastAPI:
 
     @app.get("/events/logs")
     async def sse_logs(request: Request):
-        """SSE stream of container log lines (stdout of PID 1)."""
-        log_path = "/proc/1/fd/1"
+        """SSE stream of receiver log lines. Recent lines first, then the tail.
+
+        NODUS_EDGE_LOG_PATH overrides the default stdout of PID 1 so tests can
+        point at a file. It does not change where the receiver writes logs.
+        """
+        log_path = os.environ.get("NODUS_EDGE_LOG_PATH", "/proc/1/fd/1")
 
         async def log_generator():
-            # Send backlog (last 50 lines)
+            # Send backlog (last 200 lines) before any line written after connect.
             try:
                 proc_backlog = await asyncio.create_subprocess_exec(
-                    "tail", "-n", "50", log_path,
+                    "tail", "-n", "200", log_path,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL,
                 )
