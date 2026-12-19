@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NodusEdge Kiosk</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #09111f; color: #e5edf8; }
+    body { margin: 0; padding: 1.5rem; } h1 { margin: 0 0 1rem; font-size: 1.5rem; }
+    main { display: grid; grid-template-columns: 1.3fr 1fr; gap: 1rem; }
+    section { background: #111d30; border: 1px solid #263b58; border-radius: .6rem; padding: 1rem; min-height: 12rem; }
+    #kiosk-map { min-height: 24rem; background: linear-gradient(145deg, #152946, #0e1828); }
+    h2 { font-size: 1rem; margin-top: 0; color: #8fc8ff; } ul { padding-left: 1.2rem; margin: .5rem 0; }
+    .empty { color: #9bacbf; } .callsign { color: #7ee2b8; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>NodusEdge wall kiosk</h1>
+  <main>
+    <section id="kiosk-map" aria-label="Map region"><h2>Map</h2><div id="map-content" class="empty">Loading monitored repeaters…</div></section>
+    <section id="kiosk-feed" aria-label="Rolling feed region"><h2>Rolling feed</h2><ul id="feed-content" class="empty"><li>Loading recent activity…</li></ul></section>
+    <section id="kiosk-network" aria-label="Network region"><h2>Network</h2><ul id="network-content" class="empty"><li>Loading monitored repeaters…</li></ul></section>
+    <section id="kiosk-insight" aria-label="Insight region"><h2>Insight</h2><div id="insight-content" class="empty">Loading activity insight…</div></section>
+  </main>
+  <script>
+    const text = value => document.createTextNode(value || '—');
+    const frequency = value => value ? `${(value / 1000000).toFixed(4)} MHz` : 'Unknown frequency';
+    async function refresh() {
+      const [segmentsResponse, frequenciesResponse, trafficResponse] = await Promise.all([
+        fetch('/api/segments?limit=12'), fetch('/api/frequencies'), fetch('/api/traffic')
+      ]);
+      const segments = (await segmentsResponse.json()).segments || [];
+      const frequencies = Object.values((await frequenciesResponse.json()).frequencies || {});
+      const traffic = await trafficResponse.json();
+      const feed = document.getElementById('feed-content'); feed.replaceChildren();
+      if (!segments.length) feed.innerHTML = '<li>No kept activity yet.</li>';
+      segments.forEach(segment => { const item = document.createElement('li'); item.append(text(`${frequency(segment.frequency_hz)} `)); const call = document.createElement('span'); call.className = 'callsign'; call.append(text(segment.callsign || segment.transcript || 'Activity')); item.append(call); feed.append(item); });
+      const network = document.getElementById('network-content'); network.replaceChildren();
+      if (!frequencies.length) network.innerHTML = '<li>No monitored repeaters available.</li>';
+      frequencies.forEach(item => { const row = document.createElement('li'); row.append(text(`${item.repeater_callsign || frequency(item.frequency_hz)}${item.repeater_city ? ` — ${item.repeater_city}` : ''}`)); network.append(row); });
+      const map = document.getElementById('map-content'); map.replaceChildren();
+      map.append(text(frequencies.length ? `${frequencies.length} monitored repeater${frequencies.length === 1 ? '' : 's'} shown in the network list.` : 'No monitored repeater positions available.'));
+      document.getElementById('insight-content').textContent = `${traffic.total_segments || segments.length} kept segments; ${traffic.unique_callsigns || 0} callsigns heard.`;
+    }
+    refresh(); setInterval(refresh, 15000);
+  </script>
+</body>
+</html>
