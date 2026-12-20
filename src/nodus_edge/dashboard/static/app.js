@@ -377,10 +377,14 @@
         const freqHz = seg.rf_channel?.frequency_hz || seg.frequency_hz || 0;
         if (!freqHz) return;
         if (!_spectrumFreqs[freqHz]) {
-            _spectrumFreqs[freqHz] = { segments: 0, lastHeard: null, signalDb: null };
+            _spectrumFreqs[freqHz] = { segments: 0, lastHeard: null, signalDb: null, openMark: 'not-opened' };
         }
         _spectrumFreqs[freqHz].segments++;
         _spectrumFreqs[freqHz].lastHeard = new Date().toISOString();
+        const prior = _spectrumFreqs[freqHz].openMark || '';
+        _spectrumFreqs[freqHz].openMark = prior.indexOf('opening-dropped') !== -1
+            ? 'passed+opening-dropped'
+            : 'passed';
         const sig = seg.rf_channel?.signal_strength_db;
         if (sig != null) _spectrumFreqs[freqHz].signalDb = sig;
         renderSpectrumMap();
@@ -391,13 +395,31 @@
         Object.keys(_spectrumFreqs).forEach(k => delete _spectrumFreqs[k]);
         const freqs = freqData.frequencies || {};
         Object.values(freqs).forEach(f => {
-            _spectrumFreqs[f.frequency_hz] = {
-                segments: f.count || 0,
-                lastHeard: f.last_heard || null,
-                signalDb: f.avg_signal_db || null,
-            };
+            _spectrumFreqs[freqHz] = {
+                    segments: f.count || 0,
+                    lastHeard: f.last_heard || null,
+                    signalDb: f.avg_signal_db || null,
+                    openMark: f.open_mark || (f.count ? 'passed' : 'not-opened'),
+                };
         });
         renderSpectrumMap();
+    }
+
+    function openMarkClasses(mark) {
+        const classes = [];
+        const value = mark || '';
+        if (value.indexOf('not-opened') !== -1) classes.push('not-opened');
+        if (value.indexOf('opening-dropped') !== -1) classes.push('opening-dropped');
+        if (value.indexOf('passed') !== -1) classes.push('passed');
+        return classes;
+    }
+
+    function openMarkLabel(mark) {
+        if (mark === 'opening-dropped') return 'Opened, dropped';
+        if (mark === 'not-opened') return 'Not opened';
+        if (mark === 'passed+opening-dropped') return 'Kept + dropped';
+        if ((mark || '').indexOf('passed') !== -1) return 'Kept';
+        return 'Not opened';
     }
 
     function renderSpectrumMap() {
@@ -456,7 +478,7 @@
             // Frequency ticks
             bandFreqs.forEach(f => {
                 const left = ((f.fhz - bStart) / bSpan) * 100;
-                const classes = ['spectrum-tick'];
+                const classes = ['spectrum-tick'].concat(openMarkClasses(f.openMark));
                 if (f.segments > 0) classes.push('covered');
                 if (f.isActive) classes.push('active');
                 if (f.isWeak) classes.push('weak');
@@ -485,6 +507,9 @@
         html += `<span class="spectrum-summary-item"><span class="spectrum-legend-dot" style="background:#60a5fa;box-shadow:0 0 4px #60a5fa"></span> Active (heard &lt;5m)</span>`;
         html += `<span class="spectrum-summary-item"><span class="spectrum-legend-dot" style="background:#60a5fa;opacity:0.5"></span> Covered</span>`;
         html += `<span class="spectrum-summary-item"><span class="spectrum-legend-dot" style="background:repeating-linear-gradient(45deg,#eab308,#eab308 1px,transparent 1px,transparent 3px)"></span> Weak signal</span>`;
+        html += `<span class="spectrum-summary-item"><span class="spectrum-legend-dot open-mark-swatch not-opened"></span> Not opened</span>`;
+        html += `<span class="spectrum-summary-item"><span class="spectrum-legend-dot open-mark-swatch opening-dropped"></span> Opened, dropped</span>`;
+        html += `<span class="spectrum-summary-item"><span class="spectrum-legend-dot open-mark-swatch passed"></span> Kept</span>`;
         html += `<span class="spectrum-summary-item">${totalCovered} freqs monitored, ${totalActive} active, ${totalWeak} weak</span>`;
         html += `</div>`;
 
@@ -624,6 +649,7 @@
                 <th>PL</th>
                 <th>Last Heard</th>
                 <th>Segments</th>
+                <th>Open</th>
                 ${synced ? '<th>Upcoming Net</th>' : ''}
             </tr></thead><tbody>`;
 
@@ -634,14 +660,17 @@
             const pl = f.pl_tone || '--';
             const lastHeard = timeAgo(f.last_heard);
             const net = f.upcoming_net || '--';
+            const openMark = f.open_mark || (f.count > 0 ? 'passed' : 'not-opened');
+            const openCls = openMarkClasses(openMark).map(c => 'open-mark-' + c).join(' ');
 
-            html += `<tr>
+            html += `<tr class="${openMarkClasses(openMark).join(' ')}">
                 <td><span class="status-dot ${dotClass}"></span></td>
                 <td><span class="segment-freq">${f.frequency_mhz.toFixed(3)}</span></td>
                 <td>${escapeHtml(repeater)}</td>
                 <td>${escapeHtml(String(pl))}</td>
                 <td>${lastHeard}</td>
                 <td>${f.count}</td>
+                <td><span class="open-mark ${openCls}">${escapeHtml(openMarkLabel(openMark))}</span></td>
                 ${synced ? `<td>${escapeHtml(String(net))}</td>` : ''}
             </tr>`;
         });
