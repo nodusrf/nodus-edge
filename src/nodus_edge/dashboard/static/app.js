@@ -728,7 +728,7 @@
             { label: 'Process', value: alive ? 'Running' : 'Stopped', cls: alive ? 'good' : 'error' },
             { label: 'PID', value: data.process_pid || '--' },
             { label: 'Uptime', value: fmtDuration(data.process_uptime_seconds) },
-            { label: 'Squelch', value: data.squelch_db != null ? data.squelch_db.toFixed(0) + ' dBFS' : '--' },
+            { label: 'Squelch', value: data.squelch_snr_db != null ? data.squelch_snr_db.toFixed(1) + ' dB SNR' : '--' },
             { label: 'Channels', value: data.active_channels || '--' },
             { label: 'Center Freq', value: data.center_freq_mhz ? data.center_freq_mhz.toFixed(3) + ' MHz' : '--' },
             { label: 'FFT Size', value: data.fft_size || '--' },
@@ -877,16 +877,11 @@
             const valLabel = document.getElementById('squelch-value');
             const recLabel = document.getElementById('squelch-recommended-label');
 
-            if (specData.squelch_db !== undefined) {
-                slider.value = specData.squelch_db;
-                valLabel.textContent = parseFloat(specData.squelch_db).toFixed(0);
+            if (specData.squelch_snr_db !== undefined) {
+                slider.value = specData.squelch_snr_db;
+                valLabel.textContent = parseFloat(specData.squelch_snr_db).toFixed(1);
             }
-
-            if (specData.recommended_squelch_db !== undefined) {
-                recLabel.innerHTML = '<span class="squelch-recommended-marker">Recommended: ' + specData.recommended_squelch_db.toFixed(1) + ' dBFS</span>';
-            } else {
-                recLabel.textContent = '';
-            }
+            recLabel.textContent = '';
         } catch (err) {
             // Non-critical
         }
@@ -974,17 +969,18 @@
 
     async function _applySquelch(btn) {
         const slider = document.getElementById('squelch-slider');
-        const squelchDb = parseFloat(slider.value);
+        const squelchSnrDb = parseFloat(slider.value);
         _squelchRequestInFlight = true;
         try {
             const resp = await authFetch('/api/squelch', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ squelch_db: squelchDb }),
+                body: JSON.stringify({ squelch_snr_db: squelchSnrDb }),
             });
             const data = await resp.json();
             if (data.applied) {
                 btn.textContent = 'Applied';
+                showToast('Squelch set to ' + squelchSnrDb.toFixed(1) + ' dB SNR — rtl_airband only restarted');
             } else {
                 btn.textContent = 'Error';
             }

@@ -195,17 +195,17 @@
         <h3>Squelch Threshold</h3>
         <div class="squelch-control" id="squelch-control">
             <div class="squelch-slider-row">
-                <input type="range" class="squelch-slider" id="squelch-slider" min="-50" max="-5" step="1" value="-18">
-                <span class="squelch-value" id="squelch-value">-18</span>
-                <span class="squelch-unit">dBFS</span>
+                <input type="range" class="squelch-slider" id="squelch-slider" min="1" max="20" step="0.1" value="9.7">
+                <span class="squelch-value" id="squelch-value">9.7</span>
+                <span class="squelch-unit">dB SNR</span>
                 <button class="btn btn-primary squelch-apply" id="squelch-apply">Apply</button>
             </div>
             <div class="squelch-labels">
-                <span>-50 (sensitive)</span>
+                <span>1 dB SNR (sensitive)</span>
                 <span id="squelch-recommended-label"></span>
-                <span>-5 (quiet)</span>
+                <span>20 dB SNR (quiet)</span>
             </div>
-            <p class="squelch-sublabel">Lower dBFS = more sensitive; higher dBFS = less noise. Restarts airband subprocess only (fast).</p>
+            <p class="squelch-sublabel">Lower dB SNR is more sensitive; higher dB SNR rejects more noise. Applying restarts rtl_airband only.</p>
         </div>
     </div>
 
@@ -231,9 +231,9 @@
     <details class="faq-item">
         <summary class="faq-question">How do I tune the squelch level?</summary>
         <div class="faq-answer">
-            <p>Go to the <strong>Settings</strong> tab and adjust the squelch slider. Lower dBFS values (more negative) make the scanner more sensitive (captures weaker signals but more noise). Higher dBFS values (closer to 0) reduce noise but may miss weak transmissions.</p>
-            <p>The gold marker shows the <strong>recommended</strong> level based on your recent signal data. Start there and adjust up if you see too many noise segments, or down if you're missing activity.</p>
-            <p>Clicking "Apply" restarts only the airband subprocess &mdash; it takes about 2 seconds and does not restart the container.</p>
+            <p>Go to the <strong>Settings</strong> tab and adjust the squelch slider in dB SNR. Lower values make the scanner more sensitive (captures weaker signals but more noise). Higher values reduce noise but may miss weak transmissions.</p>
+            <p>Use the configured dB SNR threshold as your reference. Raise it if you see too many noise segments, or lower it if you're missing activity.</p>
+            <p>Clicking "Apply" restarts rtl_airband only; it does not restart the container.</p>
         </div>
     </details>
 
@@ -244,7 +244,7 @@
             <ol>
                 <li><strong>Antenna</strong> &mdash; Is the antenna connected and suited for 2m/70cm? A mag-mount on a metal surface works best.</li>
                 <li><strong>Frequencies</strong> &mdash; Are you monitoring active repeaters in your area? Check RepeaterBook for local listings.</li>
-                <li><strong>Squelch</strong> &mdash; Too high a squelch will filter out everything. Try raising it toward -30 dBFS if you&rsquo;re missing signals.</li>
+                <li><strong>Squelch</strong> &mdash; A threshold set too high can filter out weak transmissions. Lower the dB SNR value if you&rsquo;re missing signals.</li>
                 <li><strong>RTL-SDR</strong> &mdash; Check the Debug tab &mdash; if "Process Alive" is false, the USB dongle may need a reset.</li>
             </ol>
         </div>
