@@ -652,6 +652,73 @@ body {
     ) !important;
 }
 
+/* Last-hour squelch open marks. Not-opened is a short gray stub.
+   Opening-and-dropped is a full amber bar, distinct from gray. */
+.spectrum-tick.not-opened {
+    opacity: 0.85;
+    top: 35%;
+    bottom: 35%;
+    background: #64748b !important;
+    box-shadow: none;
+}
+
+.spectrum-tick.opening-dropped {
+    opacity: 1;
+    background: #f59e0b !important;
+    box-shadow: 0 0 0 1px #b45309;
+}
+
+.spectrum-tick.passed.opening-dropped {
+    background: linear-gradient(to right, #22c55e 50%, #f59e0b 50%) !important;
+    box-shadow: none;
+}
+
+.spectrum-tick.passed:not(.opening-dropped) {
+    opacity: 1;
+}
+
+.open-mark {
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.open-mark-not-opened {
+    color: #94a3b8;
+}
+
+.open-mark-opening-dropped {
+    color: #f59e0b;
+    font-weight: 650;
+}
+
+.open-mark-passed {
+    color: #86efac;
+}
+
+tr.not-opened td {
+    opacity: 0.75;
+}
+
+tr.opening-dropped td:first-child .status-dot {
+    background: #f59e0b;
+    box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.35);
+}
+
+.open-mark-swatch.not-opened {
+    background: #64748b;
+    height: 4px;
+    align-self: center;
+}
+
+.open-mark-swatch.opening-dropped {
+    background: #f59e0b;
+    box-shadow: 0 0 0 1px #b45309;
+}
+
+.open-mark-swatch.passed {
+    background: #22c55e;
+}
+
 /* Tick tooltip */
 .spectrum-tick[title] {
     cursor: default;

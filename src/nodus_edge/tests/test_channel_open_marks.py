@@ -1,68 +1,125 @@
-"""Spectrum and the frequency list distinguish not-opened, dropped, and kept."""
+"""Spectrum and the frequency list mark not-opened, opening-and-dropped, and kept."""
 
-from datetime import datetime, timedelta, timezone
+from nodus_edge.dashboard.segment_store import channel_activity, channel_open_marks
+
+
+def _channels():
+    now = 1_700_000_000
+    events = [
+        {"freq": 145.250, "kind": "dropped", "ts": now - 60},
+        {"freq": 145.250, "kind": "dropped", "ts": now - 120},
+        {"freq": 145.265, "kind": "kept", "ts": now - 30},
+        {"freq": 147.195, "kind": "kept", "ts": now - 90},
+        {"freq": 147.195, "kind": "dropped", "ts": now - 40},
+        {"freq": 146.000, "kind": "dropped", "ts": now - 7200},
+    ]
+    catalog = [145.250, 145.265, 146.520, 147.195]
+    activity = channel_activity(events, now=now)
+    return {row["freq"]: row for row in channel_open_marks(activity, catalog=catalog)}
+
+
+def test_spectrum_and_frequency_list_marks_are_distinct():
+    """AC6: all-dropped, silent, and kept channels get distinct marks."""
+    marks = _channels()
+
+    dropped = marks[145.250]
+    silent = marks[146.520]
+    kept = marks[145.265]
+
+    assert dropped["opening_dropped"] is True
+    assert dropped["not_opened"] is False
+    assert dropped["passed"] == 0
+
+    assert silent["not_opened"] is True
+    assert silent["opening_dropped"] is False
+    assert silent["passed"] == 0
+
+    assert kept["passed"] >= 1
+    assert kept["opening_dropped"] is False
+    assert kept["not_opened"] is False
+
+    assert dropped["mark"] != silent["mark"]
+    assert dropped["mark"] == "opening-dropped"
+    assert silent["mark"] == "not-opened"
+    assert "passed" in kept["mark"]
+
+
+def test_mixed_channel_shows_passed_and_opening_dropped():
+    """AC7: kept segments and dropped opens both stay visible."""
+    mixed = _channels()[147.195]
+    assert mixed["passed"] >= 1
+    assert mixed["dropped"] >= 1
+    assert mixed["opening_dropped"] is True
+    assert mixed["not_opened"] is False
+    parts = set(mixed["mark"].split("+"))
+    assert parts == {"passed", "opening-dropped"}
+
+
+# --- Regression coverage added while untangling #25 on main ---
+
+from datetime import datetime, timezone
 from pathlib import Path
 
 from nodus_edge.dashboard.segment_store import SegmentStore
 
 
-def _seg(freq_hz: int, when: datetime) -> dict:
-    return {
-        "timestamp": when.isoformat(),
-        "rf_channel": {"frequency_hz": freq_hz},
-        "callsigns_mentioned": [],
-    }
+def _iso_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
-def _dropped(freq_hz: int, when: datetime) -> dict:
-    return {
-        "timestamp": when.isoformat(),
-        "frequency_hz": freq_hz,
-        "duration_seconds": 1.0,
-        "drop_reason": "hallucination",
-    }
-
-
-def test_spectrum_and_frequency_list_mark_not_opened_dropped_and_kept():
+def test_pipeline_dropped_opens_mark_channels():
+    """Drops recorded through add_dropped_open (the #40 pipeline callback) reach the marks."""
     store = SegmentStore()
-    silent = 145_170_000
-    dropped_only = 145_250_000
-    kept_only = 146_520_000
-    both = 147_195_000
-    store.set_channels([silent, dropped_only, kept_only, both])
+    silent, dropped_only, kept_only, both = 145_170_000, 145_250_000, 146_520_000, 147_195_000
+    store.init_channels([silent, dropped_only, kept_only, both])
+    now = _iso_now()
+    store.add_dropped_open({"timestamp": now, "frequency_hz": dropped_only,
+                            "duration_seconds": 1.0, "drop_reason": "hallucination"})
+    store.add_segment({"timestamp": now, "rf_channel": {"frequency_hz": kept_only},
+                       "callsigns_mentioned": []})
+    store.add_segment({"timestamp": now, "rf_channel": {"frequency_hz": both},
+                       "callsigns_mentioned": []})
+    store.add_dropped_open({"timestamp": now, "frequency_hz": both,
+                            "duration_seconds": 1.0, "drop_reason": "hallucination"})
 
-    now = datetime.now(timezone.utc)
-    recent = now - timedelta(minutes=10)
-    store.add_dropped_open(_dropped(dropped_only, recent))
-    store.add_dropped_open(_dropped(dropped_only, recent + timedelta(seconds=30)))
-    store.add_segment(_seg(kept_only, recent))
-    store.add_segment(_seg(both, recent))
-    store.add_dropped_open(_dropped(both, recent + timedelta(seconds=20)))
+    spectrum = {row["frequency_hz"]: row["open_mark"] for row in store.get_spectrum_data()}
+    assert spectrum[dropped_only] == "opening-dropped"
+    assert spectrum[silent] == "not-opened"
+    assert spectrum[kept_only] == "passed"
+    assert spectrum[both] == "passed+opening-dropped"
 
-    spectrum = {row["frequency_hz"]: row for row in store.get_spectrum_data()}
-    frequencies = store.get_frequencies()["frequencies"]
+    frequencies = {int(k): v["open_mark"] for k, v in store.get_frequency_stats().items()}
+    assert frequencies[dropped_only] == "opening-dropped"
+    assert frequencies[silent] == "not-opened"
+    assert frequencies[kept_only] == "passed"
+    assert frequencies[both] == "passed+opening-dropped"
 
-    def marks(row):
-        return (
-            row["not_opened"],
-            row["opening_and_dropped"],
-            row["passed_activity"],
-        )
 
-    for source in (spectrum, {int(k): v for k, v in frequencies.items()}):
-        assert marks(source[dropped_only]) == (False, True, False)
-        assert marks(source[silent]) == (True, False, False)
-        assert marks(source[kept_only]) == (False, False, True)
-        assert marks(source[both]) == (False, True, True)
-        assert source[kept_only]["passed_activity"] is True
-        assert source[both]["passed_activity"] is True
+def test_kept_segment_is_stored_and_broadcast():
+    """add_segment must not fail (regression from the #42 merge)."""
+    store = SegmentStore()
+    store.add_segment({"timestamp": _iso_now(), "rf_channel": {"frequency_hz": 146_520_000},
+                       "callsigns_mentioned": []})
 
-    static = Path(__file__).resolve().parents[1] / "dashboard" / "static"
-    app_js = (static / "app.js").read_text()
-    style = (static / "style.css").read_text()
-    assert "mark-not-opened" in app_js
-    assert "mark-opening-dropped" in app_js
-    assert ".mark-not-opened" in style
-    assert ".mark-opening-dropped" in style
-    assert "outline" in style.split(".mark-opening-dropped")[1].split("}")[0]
-    assert "outline" not in style.split(".spectrum-tick.mark-not-opened")[1].split("}")[0]
+
+def test_spectrum_loads_frequency_channels_in_browser():
+    """initSpectrumMapFromFrequencies keys channels by f.frequency_hz and keeps open marks."""
+    from py_mini_racer import MiniRacer
+
+    app_js = (Path(__file__).resolve().parents[1] / "dashboard" / "static" / "app.js").read_text()
+    start = app_js.index("function initSpectrumMapFromFrequencies")
+    end = app_js.index("function openMarkClasses")
+    ctx = MiniRacer()
+    ctx.eval(
+        "var _spectrumFreqs = {}; function renderSpectrumMap() {}\n"
+        + app_js[start:end]
+        + "\nfunction loadSpectrum(d) { initSpectrumMapFromFrequencies(d); return JSON.stringify(_spectrumFreqs); }"
+    )
+    import json
+    loaded = json.loads(ctx.call("loadSpectrum", {"frequencies": {
+        "145250000": {"frequency_hz": 145_250_000, "count": 0, "open_mark": "opening-dropped"},
+        "146520000": {"frequency_hz": 146_520_000, "count": 2},
+    }}))
+    assert set(loaded) == {"145250000", "146520000"}
+    assert loaded["145250000"]["openMark"] == "opening-dropped"
+    assert loaded["146520000"]["openMark"] == "passed"
