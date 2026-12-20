@@ -125,46 +125,7 @@ class SegmentStore:
                 self._today_callsigns.add(cs)
 
         # Broadcast to SSE clients (non-blocking)
-        self._broadcast_sse(segment)
-
-    def add_dropped_open(self, open_data: Dict[str, Any]) -> None:
-        """Record a quality-filter reject so the main views can mark the channel."""
-        with self._lock:
-            self._dropped_opens.append(open_data)
-
-    def _hour_activity_locked(self) -> tuple:
-        """Count kept segments and dropped opens per frequency in the last hour."""
-        cutoff = datetime.now(timezone.utc).timestamp() - 3600
-        passed: Dict[int, int] = {}
-        dropped: Dict[int, int] = {}
-
-        def stamp(value: Any) -> Optional[float]:
-            if not isinstance(value, str):
-                return None
-            try:
-                return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-            except ValueError:
-                return None
-
-        for segment in self._segments:
-            freq_hz = (segment.get("rf_channel") or {}).get("frequency_hz") or 0
-            opened = stamp(segment.get("timestamp"))
-            if freq_hz and opened is not None and opened >= cutoff:
-                passed[freq_hz] = passed.get(freq_hz, 0) + 1
-        for open_data in self._dropped_opens:
-            freq_hz = open_data.get("frequency_hz") or 0
-            opened = stamp(open_data.get("timestamp"))
-            if freq_hz and opened is not None and opened >= cutoff:
-                dropped[freq_hz] = dropped.get(freq_hz, 0) + 1
-        return passed, dropped
-
-    @staticmethod
-    def _open_marks(passed: int, dropped: int) -> Dict[str, bool]:
-        return {
-            "passed_activity": passed > 0,
-            "opening_and_dropped": dropped > 0,
-            "not_opened": passed == 0 and dropped == 0,
-        }
+        self._broadcast_sse(segment_data)
 
     def add_dropped_open(self, open_data: Dict[str, Any]) -> None:
         """Record a quality-filtered open without adding it to the passed feed."""
@@ -310,10 +271,7 @@ class SegmentStore:
         """
         cutoff = time.time() - _SIGNAL_HISTORY_WINDOW_SEC
         with self._lock:
-            passed, dropped = self._hour_activity_locked()
-            channels = self._all_channels if self._all_channels else sorted(
-                set(self._signal_history) | set(passed) | set(dropped)
-            )
+            channels = self._all_channels if self._all_channels else sorted(self._signal_history.keys())
             result = []
             for freq_hz in channels:
                 signals = []
@@ -324,13 +282,11 @@ class SegmentStore:
                         for ts, db in history
                         if ts >= cutoff
                     ]
-                row = {
+                result.append({
                     "frequency_hz": freq_hz,
                     "frequency_mhz": freq_hz / 1_000_000,
                     "signals": signals,
-                }
-                row.update(self._open_marks(passed.get(freq_hz, 0), dropped.get(freq_hz, 0)))
-                result.append(row)
+                })
             return result
 
     def get_recommended_squelch_db(self) -> Optional[float]:

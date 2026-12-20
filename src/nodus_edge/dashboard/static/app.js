@@ -395,9 +395,6 @@
                 segments: f.count || 0,
                 lastHeard: f.last_heard || null,
                 signalDb: f.avg_signal_db || null,
-                not_opened: !!f.not_opened,
-                opening_and_dropped: !!f.opening_and_dropped,
-                passed_activity: !!f.passed_activity,
             };
         });
         renderSpectrumMap();
@@ -463,9 +460,6 @@
                 if (f.segments > 0) classes.push('covered');
                 if (f.isActive) classes.push('active');
                 if (f.isWeak) classes.push('weak');
-                if (f.not_opened) classes.push('mark-not-opened');
-                if (f.opening_and_dropped) classes.push('mark-opening-dropped');
-                if (f.passed_activity) classes.push('mark-passed');
                 const mhz = (f.fhz / 1e6).toFixed(3);
                 const sigLabel = f.signalDb != null ? ` / ${f.signalDb.toFixed(0)} dB` : '';
                 const title = `${mhz} MHz: ${f.segments} seg${sigLabel}`;
