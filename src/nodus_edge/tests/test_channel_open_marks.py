@@ -53,3 +53,73 @@ def test_mixed_channel_shows_passed_and_opening_dropped():
     assert mixed["not_opened"] is False
     parts = set(mixed["mark"].split("+"))
     assert parts == {"passed", "opening-dropped"}
+
+
+# --- Regression coverage added while untangling #25 on main ---
+
+from datetime import datetime, timezone
+from pathlib import Path
+
+from nodus_edge.dashboard.segment_store import SegmentStore
+
+
+def _iso_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def test_pipeline_dropped_opens_mark_channels():
+    """Drops recorded through add_dropped_open (the #40 pipeline callback) reach the marks."""
+    store = SegmentStore()
+    silent, dropped_only, kept_only, both = 145_170_000, 145_250_000, 146_520_000, 147_195_000
+    store.init_channels([silent, dropped_only, kept_only, both])
+    now = _iso_now()
+    store.add_dropped_open({"timestamp": now, "frequency_hz": dropped_only,
+                            "duration_seconds": 1.0, "drop_reason": "hallucination"})
+    store.add_segment({"timestamp": now, "rf_channel": {"frequency_hz": kept_only},
+                       "callsigns_mentioned": []})
+    store.add_segment({"timestamp": now, "rf_channel": {"frequency_hz": both},
+                       "callsigns_mentioned": []})
+    store.add_dropped_open({"timestamp": now, "frequency_hz": both,
+                            "duration_seconds": 1.0, "drop_reason": "hallucination"})
+
+    spectrum = {row["frequency_hz"]: row["open_mark"] for row in store.get_spectrum_data()}
+    assert spectrum[dropped_only] == "opening-dropped"
+    assert spectrum[silent] == "not-opened"
+    assert spectrum[kept_only] == "passed"
+    assert spectrum[both] == "passed+opening-dropped"
+
+    frequencies = {int(k): v["open_mark"] for k, v in store.get_frequency_stats().items()}
+    assert frequencies[dropped_only] == "opening-dropped"
+    assert frequencies[silent] == "not-opened"
+    assert frequencies[kept_only] == "passed"
+    assert frequencies[both] == "passed+opening-dropped"
+
+
+def test_kept_segment_is_stored_and_broadcast():
+    """add_segment must not fail (regression from the #42 merge)."""
+    store = SegmentStore()
+    store.add_segment({"timestamp": _iso_now(), "rf_channel": {"frequency_hz": 146_520_000},
+                       "callsigns_mentioned": []})
+
+
+def test_spectrum_loads_frequency_channels_in_browser():
+    """initSpectrumMapFromFrequencies keys channels by f.frequency_hz and keeps open marks."""
+    from py_mini_racer import MiniRacer
+
+    app_js = (Path(__file__).resolve().parents[1] / "dashboard" / "static" / "app.js").read_text()
+    start = app_js.index("function initSpectrumMapFromFrequencies")
+    end = app_js.index("function openMarkClasses")
+    ctx = MiniRacer()
+    ctx.eval(
+        "var _spectrumFreqs = {}; function renderSpectrumMap() {}\n"
+        + app_js[start:end]
+        + "\nfunction loadSpectrum(d) { initSpectrumMapFromFrequencies(d); return JSON.stringify(_spectrumFreqs); }"
+    )
+    import json
+    loaded = json.loads(ctx.call("loadSpectrum", {"frequencies": {
+        "145250000": {"frequency_hz": 145_250_000, "count": 0, "open_mark": "opening-dropped"},
+        "146520000": {"frequency_hz": 146_520_000, "count": 2},
+    }}))
+    assert set(loaded) == {"145250000", "146520000"}
+    assert loaded["145250000"]["openMark"] == "opening-dropped"
+    assert loaded["146520000"]["openMark"] == "passed"

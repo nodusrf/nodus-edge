@@ -395,7 +395,7 @@
         Object.keys(_spectrumFreqs).forEach(k => delete _spectrumFreqs[k]);
         const freqs = freqData.frequencies || {};
         Object.values(freqs).forEach(f => {
-            _spectrumFreqs[freqHz] = {
+            _spectrumFreqs[f.frequency_hz] = {
                     segments: f.count || 0,
                     lastHeard: f.last_heard || null,
                     signalDb: f.avg_signal_db || null,

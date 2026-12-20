@@ -204,6 +204,17 @@ class SegmentStore:
         """Record a quality-filtered open without adding it to the passed feed."""
         with self._lock:
             self._dropped_opens.append(open_data)
+            # Also feed the Spectrum / frequency-list open marks (#25).
+            frequency_hz = open_data.get("frequency_hz")
+            if frequency_hz:
+                when = time.time()
+                stamp = open_data.get("timestamp")
+                if isinstance(stamp, str):
+                    try:
+                        when = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+                    except ValueError:
+                        pass
+                self._record_open_locked(frequency_hz / 1_000_000, "dropped", when)
 
     def get_dropped_opens(self, window_seconds: int = 3600) -> List[Dict[str, Any]]:
         """Group recent dropped opens by frequency and rejection reason."""
