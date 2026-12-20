@@ -359,6 +359,13 @@ def create_app() -> FastAPI:
         ]
         return JSONResponse({"segments": segments, "count": len(segments)})
 
+    @app.get("/api/dropped-opens")
+    async def get_dropped_opens():
+        """Get compact, last-hour rows for opens rejected by quality filters."""
+        if _store is None:
+            return JSONResponse({"error": "Store not initialized"}, status_code=503)
+        return JSONResponse({"dropped_opens": _store.get_dropped_opens()})
+
     @app.get("/api/frequencies")
     async def get_frequencies():
         """Get per-frequency activity stats plus repeater enrichment."""

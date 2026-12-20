@@ -13,7 +13,7 @@ import base64
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Any, List, Optional, Tuple
 from uuid import uuid4
@@ -141,8 +141,9 @@ class FMPipeline:
         self._recent_texts: deque = deque(maxlen=20)
         self._cross_segment_dedup_threshold = 3  # Suppress after 3 identical in a row
 
-        # Segment callbacks (e.g., dashboard store)
+        # Dashboard callbacks for passed segments and compact dropped-open activity.
         self._segment_callbacks: List[Callable] = []
+        self._dropped_open_callbacks: List[Callable] = []
 
         # Per-segment validation warning tracker (rolling 1-hour window)
         # {code: [(timestamp, count_delta), ...]}
@@ -451,6 +452,7 @@ class FMPipeline:
             )
             self._filtered_count += 1
             self._hallucination_count += 1
+            self._note_dropped_open(metadata, rejection_reason, recording_path.name)
             return None
 
         if morse_detected and (whisper_is_hallucination or not (transcription and transcription.text)):
@@ -716,6 +718,27 @@ class FMPipeline:
     def register_segment_callback(self, callback: Callable) -> None:
         """Register a callback invoked with each emitted segment dict."""
         self._segment_callbacks.append(callback)
+
+    def register_dropped_open_callback(self, callback: Callable) -> None:
+        """Register a callback for opens rejected before they become segments."""
+        self._dropped_open_callbacks.append(callback)
+
+    def _note_dropped_open(self, metadata: dict, reason: str, audio_filename: str) -> None:
+        """Tell dashboard listeners about one filtered open. Does not change the filter."""
+        if not self._dropped_open_callbacks:
+            return
+        payload = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "frequency_hz": metadata.get("frequency_hz"),
+            "duration_seconds": metadata.get("duration_seconds"),
+            "drop_reason": reason,
+            "audio_filename": audio_filename,
+        }
+        for callback in self._dropped_open_callbacks:
+            try:
+                callback(payload)
+            except Exception as exc:
+                logger.debug("Dropped open callback error", error=str(exc))
 
     def _build_whisper_prompt(self, frequency_hz: int) -> str:
         """
