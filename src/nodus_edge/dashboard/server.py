@@ -1454,6 +1454,14 @@ def create_app() -> FastAPI:
 
     # --- Static files (SPA) ---
 
+    @app.get("/kiosk")
+    async def kiosk():
+        """Serve the read-only wall kiosk."""
+        kiosk_path = STATIC_DIR / "kiosk.html"
+        if kiosk_path.exists():
+            return HTMLResponse(kiosk_path.read_text())
+        return HTMLResponse("<h1>Kiosk files not found</h1>", status_code=500)
+
     @app.get("/")
     async def index():
         """Serve the dashboard SPA."""
