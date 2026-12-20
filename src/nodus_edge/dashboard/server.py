@@ -110,6 +110,44 @@ def runtime_page(html: str, runtime: str) -> str:
         )
     return html
 
+
+def _status_entry_time(entry: dict) -> Optional[float]:
+    """Return an audit entry timestamp as seconds since the epoch."""
+    value = entry.get("timestamp") or entry.get("ts") or entry.get("time")
+    if isinstance(value, (int, float)):
+        return float(value)
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def build_status_strip(stats: Optional[dict], entries: Optional[list], now: Optional[float] = None) -> dict:
+    """Build receiver status and last-hour audit totals for the main dashboard tabs."""
+    scanner = (stats or {}).get("scanner") or {}
+    current_time = time.time() if now is None else float(now)
+    opened = kept = 0
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        entry_time = _status_entry_time(entry)
+        if entry_time is None or not current_time - 3600 <= entry_time <= current_time:
+            continue
+        opened += 1
+        if entry.get("passed") is True or entry.get("outcome") == "passed":
+            kept += 1
+    return {
+        "alive": bool(scanner.get("running")) and bool(scanner.get("producing_audio")),
+        "gain": scanner.get("gain"),
+        "squelch_snr_db": scanner.get("squelch_snr_db"),
+        "opened": opened,
+        "kept": kept,
+        "dropped": opened - kept,
+    }
+
+
 STATIC_DIR = Path(__file__).parent / "static"
 
 # Track the compose file version baked into this image.
@@ -129,6 +167,7 @@ _startup_warnings: list = []
 _get_segment_warnings = None  # callable returning {code: {count, last_seen}}
 _dashboard_token: str = ""  # Auth token for mutative endpoints
 _get_pipeline_stats = None  # callable returning pipeline stats dict
+_get_audit_entries = None  # callable returning recent quality-gate entries
 _rem_checkin = None  # REMCheckIn instance for diagnostic dump trigger
 _auto_dump_sent: bool = False  # one-shot: only auto-send one dump per container lifetime
 _pending_notifications: list = []  # Server-pushed notifications from NodusRF
@@ -404,6 +443,26 @@ def create_app() -> FastAPI:
                 status["pipeline"] = {"error": "Health server unreachable"}
 
         return JSONResponse(status)
+
+    @app.get("/api/status-strip")
+    async def get_status_strip():
+        """Receiver alive, gain, squelch in dB SNR, and last-hour open counts."""
+        stats = {}
+        entries = []
+        if _get_pipeline_stats:
+            try:
+                stats = _get_pipeline_stats() or {}
+            except Exception:
+                stats = {}
+        if _get_audit_entries:
+            try:
+                try:
+                    entries = _get_audit_entries(limit=500) or []
+                except TypeError:
+                    entries = _get_audit_entries() or []
+            except Exception:
+                entries = []
+        return JSONResponse(build_status_strip(stats, entries, now=time.time()))
 
     @app.get("/api/spectrum")
     async def get_spectrum():
@@ -1500,7 +1559,7 @@ def start_dashboard(
     """
     global _store, _cache, _health_url, _node_id, _squelch_snr, _timezone, _metro, _env_path
     global _startup_warnings, _get_segment_warnings, _dashboard_token
-    global _get_pipeline_stats, _rem_checkin
+    global _get_pipeline_stats, _get_audit_entries, _rem_checkin
     _store = store
     _cache = cache
     _health_url = f"http://127.0.0.1:{health_port}"
@@ -1517,6 +1576,7 @@ def start_dashboard(
 
     # Pipeline stats + REM check-in for auto-diagnostics
     _get_pipeline_stats = kwargs.pop("get_pipeline_stats", None)
+    _get_audit_entries = kwargs.pop("get_audit_entries", None)
     _rem_checkin = kwargs.pop("rem_checkin", None)
 
     # Env path for settings editor

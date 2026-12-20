@@ -1304,6 +1304,22 @@ body {
 
 /* ========== Validation Warnings Banner ========== */
 
+.status-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 20px;
+    padding: 8px 12px;
+    margin-bottom: 12px;
+    border: 1px solid var(--border, #334155);
+    border-radius: var(--radius, 6px);
+    font-size: 0.8rem;
+    font-family: 'JetBrains Mono', monospace;
+    color: var(--text-muted, #94a3b8);
+}
+
+.status-strip [data-strip="alive"][data-alive="1"] { color: var(--green, #22c55e); }
+.status-strip [data-strip="alive"][data-alive="0"] { color: var(--red, #ef4444); }
+
 .warnings-banner {
     padding: 0;
 }

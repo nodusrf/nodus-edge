@@ -289,6 +289,7 @@ class EdgeDaemon:
                         severity="error",
                     )],
                     get_pipeline_stats=self.pipeline.get_stats if self.pipeline else None,
+                    get_audit_entries=audit_log.get_recent,
                     rem_checkin=self.rem_checkin,
                 )
             except Exception as dash_err:
@@ -697,6 +698,7 @@ class EdgeDaemon:
                 startup_warnings=startup_warnings,
                 get_segment_warnings=self.pipeline.get_segment_warning_counts,
                 get_pipeline_stats=self.pipeline.get_stats,
+                get_audit_entries=audit_log.get_recent,
                 rem_checkin=self.rem_checkin,
             )
 

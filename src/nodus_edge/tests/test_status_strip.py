@@ -114,7 +114,7 @@ def test_status_strip_endpoint_serves_the_same_payload(monkeypatch):
     )
     monkeypatch.setattr(
         "nodus_edge.dashboard.server._get_audit_entries",
-        lambda: _entries(now),
+        lambda limit=100: _entries(now),
     )
     monkeypatch.setattr("nodus_edge.dashboard.server.time.time", lambda: now.timestamp())
     body = _client(monkeypatch).get("/api/status-strip").json()
@@ -124,3 +124,40 @@ def test_status_strip_endpoint_serves_the_same_payload(monkeypatch):
     assert body["opened"] == 3
     assert body["kept"] == 1
     assert body["dropped"] == 2
+
+
+def test_strip_reads_live_scanner_and_audit_log():
+    """Gain, squelch, alive, and last-hour counts come from the scanner and audit log."""
+    from types import SimpleNamespace
+
+    from nodus_edge.ingestion.base import ScannerBackend
+    from nodus_edge.pipeline import EdgePipeline
+    from nodus_edge.transcription.audit_log import TranscriptionAuditLog
+
+    now = datetime(2026, 12, 19, 18, 0, tzinfo=timezone.utc).timestamp()
+    scanner = ScannerBackend()
+    scanner.start()
+    scanner.note_audio(True)
+    settings = SimpleNamespace(fm_gain=32, fm_airband_squelch_snr_db=9.7)
+    pipeline = EdgePipeline(settings, scanner, segment_store=None)
+    log = TranscriptionAuditLog()
+    log.record(text="kept", outcome="passed", timestamp=now - 60)
+    log.record(text="drop", outcome="rejected", timestamp=now - 120)
+    log.record(text="old", outcome="passed", timestamp=now - 7200)
+
+    strip = build_status_strip(pipeline.get_stats(), log.get_recent(limit=500), now=now)
+    assert strip["alive"] is True
+    assert strip["gain"] == 32
+    assert strip["squelch_snr_db"] == 9.7
+    assert strip["opened"] == 2
+    assert strip["kept"] == 1
+    assert strip["dropped"] == 1
+
+    scanner.note_audio(False)
+    quiet = build_status_strip(pipeline.get_stats(), log.get_recent(limit=500), now=now)
+    assert quiet["alive"] is False
+    assert quiet["gain"] == 32
+    assert quiet["squelch_snr_db"] == 9.7
+    assert quiet["opened"] == 2
+    assert quiet["kept"] == 1
+    assert quiet["dropped"] == 1
