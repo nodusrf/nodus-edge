@@ -7,6 +7,8 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from py_mini_racer import MiniRacer
 
+from nodus_edge.dashboard import server
+from nodus_edge.dashboard.segment_store import SegmentStore
 from nodus_edge.dashboard.server import create_app
 
 
@@ -44,7 +46,7 @@ def _segment(timestamp, text, signal_type, callsigns=()):
     }
 
 
-def _feed_rows(segments, dropped=()):
+def _feed_rows(segments, dropped=(), kiosk_map=None, choose=None, region="feed-content"):
     """Run the kiosk script against a stub document and return the feed rows.
 
     V8 here has no async/await, so fetch returns synchronously.
@@ -55,7 +57,7 @@ def _feed_rows(segments, dropped=()):
     responses = {
         "/api/segments": {"segments": segments},
         "/api/dropped-opens": {"dropped_opens": list(dropped)},
-        "/api/frequencies": {"frequencies": {}},
+        "/api/kiosk-map": kiosk_map or {"listener": None, "repeaters": []},
         "/api/traffic": {},
     }
     ctx = MiniRacer()
@@ -64,7 +66,7 @@ def _feed_rows(segments, dropped=()):
         var Promise = {all: function(values) { return values; }};
         function setInterval() {}
         function node(value) {
-          return {value: value || '', children: [], classList: {remove: function() {}, add: function() {}},
+          return {value: value || '', style: {}, children: [], classList: {remove: function() {}, add: function() {}},
             append: function() { this.children.push.apply(this.children, arguments); },
             replaceChildren: function() { this.children = []; }};
         }
@@ -81,7 +83,12 @@ def _feed_rows(segments, dropped=()):
         + " return {json: function() { return body; }}; }"
     )
     ctx.eval(script)
-    return json.loads(ctx.eval("JSON.stringify(document.getElementById('feed-content').children.map(textOf))"))
+    if choose is not None:
+        ctx.eval(
+            "document.getElementById('map-content').children"
+            f".filter(function(n) {{ return textOf(n).indexOf({json.dumps(choose)}) >= 0; }})[0].onclick()"
+        )
+    return json.loads(ctx.eval(f"JSON.stringify(document.getElementById('{region}').children.map(textOf))"))
 
 
 def test_kiosk_feed_kept_voice_and_morse_newest_first():
@@ -108,3 +115,66 @@ def test_kiosk_feed_type_is_larger_than_maintenance():
 
     assert feed and maintenance
     assert float(feed.group(1)) * 16 > float(maintenance.group(1))
+
+
+class _Directory:
+    has_repeaters = True
+    has_nets = False
+
+    def get_repeaters(self):
+        return [
+            # Same frequency far away: the nearer machine must win.
+            {"Callsign": "W9FAR", "Frequency": "146.940", "Lat": "30.0", "Long": "-81.0"},
+            {"Callsign": "K0AAA", "Frequency": "146.940", "Lat": "41.30", "Long": "-96.00"},
+            {"Callsign": "K0BBB", "Frequency": "147.000", "Lat": "41.20", "Long": "-95.90"},
+            {"Callsign": "K0NOWHERE", "Frequency": "145.110"},
+        ]
+
+
+def _map_data(monkeypatch):
+    store = SegmentStore()
+    store.init_channels([145110000, 146940000, 147000000])
+    store.add_segment(_segment("2026-12-20T10:00:00Z", "hello", "voice", ["W1ABC"]))
+    monkeypatch.setattr(server, "_store", store)
+    monkeypatch.setattr(server, "_cache", _Directory())
+    monkeypatch.setattr(server, "_latitude", 41.25, raising=False)
+    monkeypatch.setattr(server, "_longitude", -95.95, raising=False)
+    response = _client().get("/api/kiosk-map")
+    assert response.status_code == 200
+    return response.json()
+
+
+def test_kiosk_map_active_and_idle_repeaters(monkeypatch):
+    data = _map_data(monkeypatch)
+    by_call = {r["callsign"]: r for r in data["repeaters"]}
+
+    assert data["listener"] == {"latitude": 41.25, "longitude": -95.95}
+    assert by_call["K0AAA"]["active"] is True and by_call["K0AAA"]["latitude"] == 41.30
+    assert by_call["K0BBB"]["active"] is False and by_call["K0BBB"]["latitude"] == 41.20
+
+    markers = _feed_rows([], kiosk_map=data, region="map-content")
+    assert len(markers) == 3  # listener and two located repeaters
+    assert any("K0AAA" in m and "active" in m for m in markers)
+    assert any("K0BBB" in m and "idle" in m for m in markers)
+    network = _feed_rows([], kiosk_map=data, region="network-content")
+    assert any("K0NOWHERE" in row for row in network)
+    assert not any("K0NOWHERE" in m for m in markers)
+
+
+def test_kiosk_map_links_callsign_to_repeater(monkeypatch):
+    data = _map_data(monkeypatch)
+    markers = _feed_rows([], kiosk_map=data, region="map-content")
+
+    assert any("K0AAA" in m and "W1ABC" in m for m in markers)
+    assert not any("K0BBB" in m and "W1ABC" in m for m in markers)
+
+
+def test_kiosk_repeater_choice_filters_feed(monkeypatch):
+    data = _map_data(monkeypatch)
+    other = _segment("2026-12-20T11:00:00Z", "other machine", "voice")
+    other["rf_channel"] = {"frequency_hz": 147000000}
+    segments = [_segment("2026-12-20T10:00:00Z", "hello", "voice"), other]
+
+    rows = _feed_rows(segments, kiosk_map=data, choose="K0BBB")
+
+    assert len(rows) == 1 and "other machine" in rows[0]
