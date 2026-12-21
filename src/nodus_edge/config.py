@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     node_id: str = get_default_node_id()
     metro: str = ""  # Metro area slug (e.g., "phoenix", "omaha")
     callsign: str = ""  # Operator callsign (empty = anonymous node)
+    expected_beacons: str = ""  # Comma-separated MHz that should open hourly (wall kiosk)
     latitude: Optional[float] = None  # Listener position, shown on the wall kiosk
     longitude: Optional[float] = None
 

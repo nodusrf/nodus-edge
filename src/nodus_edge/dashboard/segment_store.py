@@ -129,6 +129,8 @@ class SegmentStore:
         self._all_channels: List[int] = []
         # Recent squelch opens: (ts, freq_mhz, "kept"|"dropped")
         self._open_events: deque = deque()
+        self._expected_beacons: List[int] = []
+        self._listening_since: float = time.time()
 
         # Recommended squelch EMA state
         self._recommended_ema: Optional[float] = None
@@ -151,6 +153,31 @@ class SegmentStore:
                 if freq_hz not in self._signal_history:
                     self._signal_history[freq_hz] = deque(maxlen=_SIGNAL_HISTORY_MAXLEN)
         logger.info("Spectrum channels initialized", count=len(self._all_channels))
+
+    def set_expected_beacons(self, frequencies: List[int]) -> None:
+        """Channels (Hz) that should open at least once an hour."""
+        with self._lock:
+            self._expected_beacons = sorted(set(frequencies))
+
+    def get_insight(self, now: Optional[float] = None) -> Dict[str, Any]:
+        """Last-hour kept and dropped openings, and expected beacons not heard.
+
+        A missing-beacon warning is raised only after a full hour of listening
+        and clears as soon as the channel opens again.
+        """
+        now = time.time() if now is None else now
+        with self._lock:
+            events = [{"ts": ts, "freq": freq, "kind": kind} for ts, freq, kind in self._open_events]
+            expected = list(self._expected_beacons)
+            since = self._listening_since
+        heard = {round(freq * 1_000_000): counts for freq, counts in channel_activity(events, now).items()}
+        missing = []
+        if now - since >= _OPEN_WINDOW_SEC:
+            missing = [hz for hz in expected if hz not in heard]
+        return {
+            "openings": [{"frequency_hz": hz, **heard[hz]} for hz in sorted(heard)],
+            "missing_beacons": missing,
+        }
 
     def add_segment(self, segment_data: Dict[str, Any]) -> None:
         """
