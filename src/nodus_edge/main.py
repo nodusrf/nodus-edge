@@ -654,6 +654,8 @@ class EdgeDaemon:
         if settings.dashboard_enabled:
             store = SegmentStore(max_segments=settings.dashboard_max_segments)
             self.pipeline.register_segment_callback(store.add_segment)
+            if isinstance(self.pipeline, FMPipeline):
+                self.pipeline.register_dropped_open_callback(store.add_dropped_open)
 
             # Resolve bundled repeaters path
             bundled_repeaters = None

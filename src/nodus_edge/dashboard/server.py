@@ -162,6 +162,34 @@ _node_id: str = "unknown"
 _squelch_snr: float = 9.7
 _timezone: str = ""
 _metro: str = ""
+
+
+def _host_iana_zone() -> str:
+    """Return the host IANA zone, or "" when it is not a known zone name."""
+    try:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    except ImportError:  # pragma: no cover
+        return ""
+    try:
+        local = datetime.now().astimezone()
+    except Exception:
+        return ""
+    key = getattr(local.tzinfo, "key", None)
+    if not key:
+        return ""
+    try:
+        ZoneInfo(key)
+    except ZoneInfoNotFoundError:
+        return ""
+    return key
+
+
+def _resolved_timezone() -> str:
+    """Configured IANA zone, or the host zone when the setting is empty."""
+    configured = (_timezone or "").strip()
+    if configured:
+        return configured
+    return _host_iana_zone()
 _env_path: Optional[Path] = None
 _startup_warnings: list = []
 _get_segment_warnings = None  # callable returning {code: {count, last_seen}}
@@ -370,6 +398,13 @@ def create_app() -> FastAPI:
         ]
         return JSONResponse({"segments": segments, "count": len(segments)})
 
+    @app.get("/api/dropped-opens")
+    async def get_dropped_opens():
+        """Get compact, last-hour rows for opens rejected by quality filters."""
+        if _store is None:
+            return JSONResponse({"error": "Store not initialized"}, status_code=503)
+        return JSONResponse({"dropped_opens": _store.get_dropped_opens()})
+
     @app.get("/api/frequencies")
     async def get_frequencies():
         """Get per-frequency activity stats plus repeater enrichment."""
@@ -503,7 +538,7 @@ def create_app() -> FastAPI:
     @app.get("/api/config")
     async def get_config():
         """Return node config for the dashboard client."""
-        return JSONResponse({"timezone": _timezone, "node_id": _node_id, "metro": _metro})
+        return JSONResponse({"timezone": _resolved_timezone(), "node_id": _node_id, "metro": _metro})
 
     @app.get("/api/warnings")
     async def get_warnings():
@@ -1477,6 +1512,14 @@ def create_app() -> FastAPI:
             return JSONResponse({"error": str(e)}, status_code=400)
 
     # --- Static files (SPA) ---
+
+    @app.get("/kiosk")
+    async def kiosk():
+        """Serve the read-only wall kiosk."""
+        kiosk_path = STATIC_DIR / "kiosk.html"
+        if kiosk_path.exists():
+            return HTMLResponse(kiosk_path.read_text())
+        return HTMLResponse("<h1>Kiosk files not found</h1>", status_code=500)
 
     @app.get("/")
     async def index():
