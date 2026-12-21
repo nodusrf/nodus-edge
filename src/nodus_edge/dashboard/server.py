@@ -124,6 +124,61 @@ def _status_entry_time(entry: dict) -> Optional[float]:
         return None
 
 
+def scanner_status_for_strip(scanner) -> dict:
+    """Receiver running / producing-audio state, gain, and squelch dB SNR from the live scanner.
+
+    Handles the three FM scanner backends: AirbandScanner (rtl_airband process),
+    FMScanner (rtl_fm), and AdaptiveFMScanner (which captures through an FMScanner).
+    """
+    if scanner is None:
+        return {"running": False, "producing_audio": False, "gain": None, "squelch_snr_db": None}
+
+    base = getattr(scanner, "_base_scanner", None)
+    adaptive = type(scanner).__name__ == "AdaptiveFMScanner"
+    source = base if base is not None else scanner
+
+    if adaptive:
+        thread = getattr(scanner, "_scan_thread", None)
+        running = (not scanner._shutdown.is_set()) and thread is not None and thread.is_alive()
+    elif hasattr(scanner, "is_running"):
+        running = bool(scanner.is_running)
+    else:
+        running = bool(getattr(scanner, "_running", False))
+
+    if hasattr(source, "_process") and hasattr(source, "_squelch_snr_db"):
+        # rtl_airband: the capture process decodes continuously while it is alive.
+        proc = getattr(source, "_process", None)
+        alive = proc is not None and proc.poll() is None
+        running = running and alive
+        producing = alive
+    else:
+        # rtl_fm: audio frames arrive continuously while the SDR streams, even
+        # between squelch opens. Silence past the data-stream watchdog means no audio.
+        last = getattr(source, "_last_data_received_at", None)
+        timeout = getattr(source, "_watchdog_timeout_seconds", 300.0)
+        producing = last is not None and (time.monotonic() - last) <= timeout
+
+    gain = getattr(source, "_gain", None)
+    if gain is None:
+        gain = getattr(source, "gain", None)
+    if isinstance(gain, str):
+        try:
+            gain = float(gain) if "." in gain else int(gain)
+        except ValueError:
+            pass
+
+    squelch = getattr(source, "_squelch_snr_db", None)
+    if squelch is None:
+        squelch = _squelch_snr
+
+    return {
+        "running": bool(running),
+        "producing_audio": bool(producing),
+        "gain": gain,
+        "squelch_snr_db": squelch,
+    }
+
+
 def build_status_strip(stats: Optional[dict], entries: Optional[list], now: Optional[float] = None) -> dict:
     """Build receiver status and last-hour audit totals for the main dashboard tabs."""
     scanner = (stats or {}).get("scanner") or {}

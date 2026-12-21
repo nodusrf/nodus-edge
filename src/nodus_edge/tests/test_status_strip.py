@@ -126,26 +126,57 @@ def test_status_strip_endpoint_serves_the_same_payload(monkeypatch):
     assert body["dropped"] == 2
 
 
-def test_strip_reads_live_scanner_and_audit_log():
-    """Gain, squelch, alive, and last-hour counts come from the scanner and audit log."""
-    from types import SimpleNamespace
+def test_strip_reads_live_scanner_and_audit_log(monkeypatch, tmp_path):
+    """Gain, squelch, alive, and last-hour counts come from the real scanner and audit log."""
+    from datetime import datetime as _dt
 
-    from nodus_edge.ingestion.base import ScannerBackend
-    from nodus_edge.pipeline import EdgePipeline
+    from nodus_edge.config import settings
+    from nodus_edge.dashboard.server import scanner_status_for_strip
+    from nodus_edge.fm_pipeline import FMPipeline
+    from nodus_edge.ingestion.airband_scanner import AirbandScanner
+    from nodus_edge.main import EdgeDaemon
     from nodus_edge.transcription.audit_log import TranscriptionAuditLog
 
-    now = datetime(2026, 12, 19, 18, 0, tzinfo=timezone.utc).timestamp()
-    scanner = ScannerBackend()
-    scanner.start()
-    scanner.note_audio(True)
-    settings = SimpleNamespace(fm_gain=32, fm_airband_squelch_snr_db=9.7)
-    pipeline = EdgePipeline(settings, scanner, segment_store=None)
-    log = TranscriptionAuditLog()
-    log.record(text="kept", outcome="passed", timestamp=now - 60)
-    log.record(text="drop", outcome="rejected", timestamp=now - 120)
-    log.record(text="old", outcome="passed", timestamp=now - 7200)
+    monkeypatch.setattr(settings, "fm_capture_dir", str(tmp_path / "fm_capture"))
+    monkeypatch.setattr(settings, "output_dir", str(tmp_path / "output"))
+    monkeypatch.setattr(settings, "fm_gain", "32")
+    monkeypatch.setattr(settings, "fm_airband_squelch_snr_db", 9.7)
+    fake_binary = tmp_path / "rtl_airband"
+    fake_binary.write_text("")
+    fake_binary.chmod(0o755)
+    monkeypatch.setattr(settings, "fm_airband_binary", str(fake_binary))
 
-    strip = build_status_strip(pipeline.get_stats(), log.get_recent(limit=500), now=now)
+    class _LiveProcess:
+        def poll(self):
+            return None
+
+    class _DeadProcess:
+        def poll(self):
+            return 1
+
+    scanner = AirbandScanner([146940000], lambda *a, **k: None)
+    scanner._running = True
+    scanner._process = _LiveProcess()
+
+    pipeline = FMPipeline()
+    daemon = EdgeDaemon.__new__(EdgeDaemon)
+    daemon.pipeline = pipeline
+    daemon.fm_scanner = scanner
+
+    log = TranscriptionAuditLog()
+    log.log_transcription(modality="fm", text="kept", outcome="passed")
+    log.log_transcription(modality="fm", text="drop", outcome="rejected_quality")
+    log.log_transcription(modality="fm", text="old", outcome="passed")
+    entries = list(log._entries)
+    now = datetime(2026, 12, 19, 18, 0, tzinfo=timezone.utc).timestamp()
+    stamp = lambda seconds: _dt.fromtimestamp(seconds, tz=timezone.utc).isoformat()
+    entries[0].timestamp = stamp(now - 60)
+    entries[1].timestamp = stamp(now - 120)
+    entries[2].timestamp = stamp(now - 7200)
+
+    stats = daemon._dashboard_stats()
+    assert stats["scanner"] == scanner_status_for_strip(scanner)
+    strip = build_status_strip(stats, log.get_recent(limit=500), now=now)
     assert strip["alive"] is True
     assert strip["gain"] == 32
     assert strip["squelch_snr_db"] == 9.7
@@ -153,11 +184,45 @@ def test_strip_reads_live_scanner_and_audit_log():
     assert strip["kept"] == 1
     assert strip["dropped"] == 1
 
-    scanner.note_audio(False)
-    quiet = build_status_strip(pipeline.get_stats(), log.get_recent(limit=500), now=now)
+    # Capture process died: the receiver is not alive, gain and squelch still show.
+    scanner._process = _DeadProcess()
+    dead = build_status_strip(daemon._dashboard_stats(), log.get_recent(limit=500), now=now)
+    assert dead["alive"] is False
+    assert dead["gain"] == 32
+    assert dead["squelch_snr_db"] == 9.7
+    assert dead["opened"] == 2
+    assert dead["kept"] == 1
+    assert dead["dropped"] == 1
+
+    # Scanner stopped: not alive either.
+    scanner._process = _LiveProcess()
+    scanner._running = False
+    stopped = build_status_strip(daemon._dashboard_stats(), log.get_recent(limit=500), now=now)
+    assert stopped["alive"] is False
+    assert stopped["gain"] == 32
+    assert stopped["squelch_snr_db"] == 9.7
+
+
+def test_strip_reads_live_rtl_fm_scanner(monkeypatch, tmp_path):
+    """The rtl_fm scanner reports alive only while it runs and audio frames keep arriving."""
+    import time as _time
+
+    from nodus_edge.config import settings
+    from nodus_edge.dashboard.server import scanner_status_for_strip
+    from nodus_edge.ingestion.fm_scanner import FMScanner
+
+    monkeypatch.setattr(settings, "fm_capture_dir", str(tmp_path / "fm_capture"))
+    monkeypatch.setattr(settings, "fm_gain", "40")
+
+    scanner = FMScanner([146940000], lambda *a, **k: None)
+    scanner._running = True
+    scanner._last_data_received_at = _time.monotonic()
+    strip = build_status_strip({"scanner": scanner_status_for_strip(scanner)}, [])
+    assert strip["alive"] is True
+    assert strip["gain"] == 40
+    assert strip["squelch_snr_db"] == settings.fm_airband_squelch_snr_db
+
+    scanner._last_data_received_at = _time.monotonic() - scanner._watchdog_timeout_seconds - 1
+    quiet = build_status_strip({"scanner": scanner_status_for_strip(scanner)}, [])
     assert quiet["alive"] is False
-    assert quiet["gain"] == 32
-    assert quiet["squelch_snr_db"] == 9.7
-    assert quiet["opened"] == 2
-    assert quiet["kept"] == 1
-    assert quiet["dropped"] == 1
+    assert quiet["gain"] == 40
