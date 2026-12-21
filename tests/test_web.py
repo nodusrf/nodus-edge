@@ -169,6 +169,22 @@ def test_kiosk_map_links_callsign_to_repeater(monkeypatch):
     assert not any("K0BBB" in m and "W1ABC" in m for m in markers)
 
 
+def test_kiosk_network_lists_callsign_repeater_and_time(monkeypatch):
+    data = _map_data(monkeypatch)
+    later = _segment("2026-12-20T11:17:00Z", "second", "voice", ["N0XYZ"])
+    later["rf_channel"] = {"frequency_hz": 147000000}
+    segments = [_segment("2026-12-20T10:05:00Z", "first", "voice", ["W1ABC"]), later]
+
+    rows = _feed_rows(segments, kiosk_map=data, region="heard-content")
+
+    assert len(rows) == 2
+    assert all(part in rows[0] for part in ("N0XYZ", "K0BBB", ":17"))
+    assert all(part in rows[1] for part in ("W1ABC", "K0AAA", ":05"))
+    page = _client().get("/kiosk").text
+    network = page.split('id="kiosk-network"')[1].split("</section>")[0]
+    assert 'id="heard-content"' in network
+
+
 def test_kiosk_repeater_choice_filters_feed(monkeypatch):
     data = _map_data(monkeypatch)
     other = _segment("2026-12-20T11:00:00Z", "other machine", "voice")
