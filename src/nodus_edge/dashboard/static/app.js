@@ -1366,7 +1366,7 @@
         // Cache
         html += `<div class="status-section">
             <h3>Cache</h3>
-            <div class="status-row"><span class="label">Repeater DB</span><span class="value">${cache.synced ? 'synced ' + formatCacheAge(cache.repeaters_age_hours) : 'bundled default'}</span></div>
+            <div class="status-row"><span class="label">Repeater DB</span><span class="value">${repeaterDbLabel(cache)}</span></div>
             <div class="status-row"><span class="label">Repeaters</span><span class="value">${cache.repeaters_count || 0}</span></div>
             <div class="status-row"><span class="label">Net Schedules</span><span class="value">${cache.nets_count || 0}</span></div>
             ${cache.can_sync ? `<div style="margin-top:12px"><button class="btn btn-primary" id="sync-btn" onclick="doSync()">Sync Now</button></div>` : ''}
@@ -1382,19 +1382,27 @@
         container.innerHTML = html;
     }
 
-    function formatUptime(seconds) {
-        if (!seconds && seconds !== 0) return '--';
-        const h = Math.floor(seconds / 3600);
-        const m = Math.floor((seconds % 3600) / 60);
-        if (h > 0) return h + 'h ' + m + 'm';
-        return m + 'm';
+    function repeaterDbLabel(cache) {
+        const hours = cache.repeaters_age_hours;
+        if (hours === undefined || hours === null) return 'bundled default';
+        if (cache.synced) return 'synced ' + formatCacheAge(hours);
+        return 'cached ' + formatCacheAge(hours);
     }
 
     function formatCacheAge(hours) {
         if (!hours && hours !== 0) return '';
         if (hours < 1) return '(< 1 hour ago)';
         if (hours < 24) return '(' + Math.round(hours) + ' hours ago)';
-        return '(' + Math.round(hours / 24) + ' days ago)';
+        const days = Math.round(hours / 24);
+        return '(' + days + (days === 1 ? ' day ago)' : ' days ago)');
+    }
+
+    function formatUptime(seconds) {
+        if (!seconds && seconds !== 0) return '--';
+        const h = Math.floor(seconds / 3600);
+        const m = Math.floor((seconds % 3600) / 60);
+        if (h > 0) return h + 'h ' + m + 'm';
+        return m + 'm';
     }
 
     // ========== Spectrum + Waterfall ==========
