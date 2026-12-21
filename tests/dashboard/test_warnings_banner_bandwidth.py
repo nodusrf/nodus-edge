@@ -38,14 +38,14 @@ def _section() -> str:
 def _run_banner(warnings, sdr, dismiss=False):
     """Run refreshWarnings against a stub document.
 
-    V8 here has no async/await, so the two awaits in refreshWarnings are
-    rewritten to direct calls and fetch returns synchronously. Every other
+    V8 here has no async/await, so every await in the warnings section is
+    rewritten to a direct call and fetch returns synchronously. Every other
     statement in the warnings section runs unchanged.
     """
     section = _section()
     section = section.replace("async function refreshWarnings", "function refreshWarnings")
-    section = section.replace("await fetch(", "fetch(")
-    section = section.replace("await resp.json()", "resp.json()")
+    section = section.replace("async function", "function")
+    section = section.replace("await ", "")
     ctx = MiniRacer()
     ctx.eval(
         r"""
