@@ -17,6 +17,9 @@ logger = structlog.get_logger(__name__)
 
 DEFAULT_CACHE_DIR = Path("/data/cache")
 
+# A repeater cache older than this is still used, but is not reported as synced.
+REPEATER_FRESHNESS_HOURS = 24
+
 
 class SyncCache:
     """
@@ -96,13 +99,13 @@ class SyncCache:
             "repeaters_count": len(self._repeaters),
             "nets_count": len(self._nets),
             "can_sync": self.can_sync,
-            "synced": self._repeaters_synced_at is not None,
+            "synced": False,
         }
         if self._repeaters_synced_at:
+            age_hours = (time.time() - self._repeaters_synced_at) / 3600
+            status["synced"] = age_hours < REPEATER_FRESHNESS_HOURS
             status["repeaters_synced_at"] = self._repeaters_synced_at
-            status["repeaters_age_hours"] = round(
-                (time.time() - self._repeaters_synced_at) / 3600, 1
-            )
+            status["repeaters_age_hours"] = round(age_hours, 1)
         if self._nets_synced_at:
             status["nets_synced_at"] = self._nets_synced_at
         return status
