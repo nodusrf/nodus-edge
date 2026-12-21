@@ -10,8 +10,11 @@ Runs as a daemon thread alongside the FM pipeline.
 """
 
 import asyncio
+import ipaddress
 import json
-import secrets
+import os
+import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Thread
@@ -20,13 +23,185 @@ from typing import Dict, Optional
 import structlog
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .segment_store import SegmentStore
 from .sync_cache import SyncCache
 
-logger = structlog.get_logger(__name__)
+logger = structlog.get_logger()
+
+HOST_CAPTURES = "/var/lib/nodus-edge/captures"
+CONTAINER_CAPTURES = "/data/captures/"
+
+
+def _segment_without_embedded_audio(segment: dict) -> dict:
+    """Copy a segment for the list poll, dropping inline MP3 bytes."""
+    audio = segment.get("audio")
+    if not isinstance(audio, dict) or "audio_data_base64" not in audio:
+        return segment
+    listed = dict(segment)
+    listed_audio = dict(audio)
+    listed_audio.pop("audio_data_base64", None)
+    listed["audio"] = listed_audio
+    return listed
+
+
+def detect_runtime() -> str:
+    """Runtime serving this page: explicit env, else /.dockerenv, else host."""
+    forced = os.environ.get("NODUS_EDGE_RUNTIME", "").strip().lower()
+    if forced in {"host", "container"}:
+        return forced
+    if Path("/.dockerenv").exists():
+        return "container"
+    return "host"
+
+
+def restart_host_service(_argv=None) -> int:
+    """Restart the host receiver unit. Tests replace this function."""
+    argv = ["systemctl", "restart", "nodus-edge.service"]
+    subprocess.run(argv, check=False)
+    return 0
+
+
+def container_restart_signal() -> Path:
+    return Path("/data/.restart-signal")
+
+
+def runtime_page(html: str, runtime: str) -> str:
+    """Swap restart, log, and help copy for the runtime serving the page."""
+    html = html.replace("Container Logs", "Receiver log")
+    if runtime == "host":
+        html = html.replace("Restart Container", "Restart receiver")
+        html = html.replace(
+            "Audio files are stored in <code>/data/captures/</code> inside the container. "
+            "WAV files are kept for playback from the Live Feed tab. MP3 source files from "
+            "RTLSDR-Airband are deleted after conversion unless "
+            "<code>NODUS_EDGE_FM_AIRBAND_KEEP_MP3=true</code> is set.",
+            "Audio files are stored in <code>/var/lib/nodus-edge/captures</code> on the host. "
+            "WAV files are kept for playback from the Live Feed tab. MP3s are kept.",
+        )
+        html = html.replace(
+            "The capture directory is volume-mounted from the host, so files persist across container restarts.",
+            "Files stay on the host across receiver restarts.",
+        )
+        html = html.replace(
+            "Clicking \"Apply\" restarts only the airband subprocess &mdash; it takes about 2 seconds and does not restart the container.",
+            "Clicking \"Apply\" restarts only the airband subprocess &mdash; it takes about 2 seconds and does not restart the receiver.",
+        )
+        html = html.replace(
+            "If you changed frequencies, restart the container from the Settings tab.",
+            "If you changed frequencies, Restart receiver from the Settings tab.",
+        )
+        html = html.replace("restart the container", "Restart receiver")
+        confirm = "Restart the receiver? The receiver restart interrupts scanning."
+    else:
+        html = html.replace("Restart Container", "Restart container")
+        confirm = "Restart the container? The container restart interrupts scanning."
+    blob = json.dumps({"runtime": runtime, "confirm": confirm})
+    html = html.replace(
+        '<script src="/static/app.js"></script>',
+        f'<script>window.NODUS_RUNTIME = {blob};</script>\n<script src="/static/app.js"></script>',
+    )
+    if _dashboard_token:
+        html = html.replace(
+            "Dashboard writes are restricted to loopback clients",
+            "Dashboard writes are protected by a token",
+        )
+    return html
+
+
+def _status_entry_time(entry: dict) -> Optional[float]:
+    """Return an audit entry timestamp as seconds since the epoch."""
+    value = entry.get("timestamp") or entry.get("ts") or entry.get("time")
+    if isinstance(value, (int, float)):
+        return float(value)
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def scanner_status_for_strip(scanner) -> dict:
+    """Receiver running / producing-audio state, gain, and squelch dB SNR from the live scanner.
+
+    Handles the three FM scanner backends: AirbandScanner (rtl_airband process),
+    FMScanner (rtl_fm), and AdaptiveFMScanner (which captures through an FMScanner).
+    """
+    if scanner is None:
+        return {"running": False, "producing_audio": False, "gain": None, "squelch_snr_db": None}
+
+    base = getattr(scanner, "_base_scanner", None)
+    adaptive = type(scanner).__name__ == "AdaptiveFMScanner"
+    source = base if base is not None else scanner
+
+    if adaptive:
+        thread = getattr(scanner, "_scan_thread", None)
+        running = (not scanner._shutdown.is_set()) and thread is not None and thread.is_alive()
+    elif hasattr(scanner, "is_running"):
+        running = bool(scanner.is_running)
+    else:
+        running = bool(getattr(scanner, "_running", False))
+
+    if hasattr(source, "_process") and hasattr(source, "_squelch_snr_db"):
+        # rtl_airband: the capture process decodes continuously while it is alive.
+        proc = getattr(source, "_process", None)
+        alive = proc is not None and proc.poll() is None
+        running = running and alive
+        producing = alive
+    else:
+        # rtl_fm: audio frames arrive continuously while the SDR streams, even
+        # between squelch opens. Silence past the data-stream watchdog means no audio.
+        last = getattr(source, "_last_data_received_at", None)
+        timeout = getattr(source, "_watchdog_timeout_seconds", 300.0)
+        producing = last is not None and (time.monotonic() - last) <= timeout
+
+    gain = getattr(source, "_gain", None)
+    if gain is None:
+        gain = getattr(source, "gain", None)
+    if isinstance(gain, str):
+        try:
+            gain = float(gain) if "." in gain else int(gain)
+        except ValueError:
+            pass
+
+    squelch = getattr(source, "_squelch_snr_db", None)
+    if squelch is None:
+        squelch = _squelch_snr
+
+    return {
+        "running": bool(running),
+        "producing_audio": bool(producing),
+        "gain": gain,
+        "squelch_snr_db": squelch,
+    }
+
+
+def build_status_strip(stats: Optional[dict], entries: Optional[list], now: Optional[float] = None) -> dict:
+    """Build receiver status and last-hour audit totals for the main dashboard tabs."""
+    scanner = (stats or {}).get("scanner") or {}
+    current_time = time.time() if now is None else float(now)
+    opened = kept = 0
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        entry_time = _status_entry_time(entry)
+        if entry_time is None or not current_time - 3600 <= entry_time <= current_time:
+            continue
+        opened += 1
+        if entry.get("passed") is True or entry.get("outcome") == "passed":
+            kept += 1
+    return {
+        "alive": bool(scanner.get("running")) and bool(scanner.get("producing_audio")),
+        "gain": scanner.get("gain"),
+        "squelch_snr_db": scanner.get("squelch_snr_db"),
+        "opened": opened,
+        "kept": kept,
+        "dropped": opened - kept,
+    }
+
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -42,30 +217,90 @@ _node_id: str = "unknown"
 _squelch_snr: float = 9.7
 _timezone: str = ""
 _metro: str = ""
+
+
+def _host_iana_zone() -> str:
+    """Return the host IANA zone, or "" when it is not a known zone name."""
+    try:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    except ImportError:  # pragma: no cover
+        return ""
+    try:
+        local = datetime.now().astimezone()
+    except Exception:
+        return ""
+    key = getattr(local.tzinfo, "key", None)
+    if not key:
+        return ""
+    try:
+        ZoneInfo(key)
+    except ZoneInfoNotFoundError:
+        return ""
+    return key
+
+
+def _resolved_timezone() -> str:
+    """Configured IANA zone, or the host zone when the setting is empty."""
+    configured = (_timezone or "").strip()
+    if configured:
+        return configured
+    return _host_iana_zone()
 _env_path: Optional[Path] = None
 _startup_warnings: list = []
 _get_segment_warnings = None  # callable returning {code: {count, last_seen}}
 _dashboard_token: str = ""  # Auth token for mutative endpoints
 _get_pipeline_stats = None  # callable returning pipeline stats dict
+_get_audit_entries = None  # callable returning recent quality-gate entries
 _rem_checkin = None  # REMCheckIn instance for diagnostic dump trigger
 _auto_dump_sent: bool = False  # one-shot: only auto-send one dump per container lifetime
 _pending_notifications: list = []  # Server-pushed notifications from NodusRF
 
 
-def _require_dashboard_token(request: Request):
-    """Dependency: reject mutative requests unless a valid dashboard token is provided.
+def _client_is_loopback(request: Request) -> bool:
+    """True when the peer address is an IPv4 or IPv6 loopback address."""
+    host = request.client.host if request.client else ""
+    if host.startswith("["):
+        host = host[1:].split("]", 1)[0]
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
-    When no NODUS_EDGE_DASHBOARD_TOKEN is set, the dashboard is open (localhost only).
-    """
-    if not _dashboard_token:
-        return  # No token configured — allow all (local dashboard)
-    auth = request.headers.get("Authorization", "")
-    if auth == f"Bearer {_dashboard_token}":
+
+def _loopback_write_allowed(request: Request) -> None:
+    """No token configured: mutative routes accept loopback peers only."""
+    if _client_is_loopback(request):
         return
-    # Also accept ?token= query param for simple browser forms
-    if request.query_params.get("token") == _dashboard_token:
+    raise HTTPException(
+        status_code=403,
+        detail="Dashboard writes are restricted to loopback clients",
+    )
+
+
+def _bearer_write_allowed(request: Request, token: str) -> None:
+    """Token configured: require the bearer token or the ?token= query param."""
+    auth = request.headers.get("Authorization") or ""
+    if auth == f"Bearer {token}":
+        return
+    if request.query_params.get("token") == token:
         return
     raise HTTPException(status_code=401, detail="Dashboard token required")
+
+
+def _require_dashboard_token(request: Request):
+    """Dependency: reject mutative requests unless the caller may write.
+
+    With NODUS_EDGE_DASHBOARD_TOKEN set, require that bearer token (or ?token=).
+    With no token, allow only loopback clients. The dashboard listens beyond
+    loopback, so an unset token must not leave writes open on the network.
+    Header lookup stays inside the token branch: a client may send an empty
+    Authorization value, and that must not change the no-token decision.
+    """
+    token = _dashboard_token
+    if token:
+        _bearer_write_allowed(request, token)
+        return
+    _loopback_write_allowed(request)
 
 
 def _maybe_auto_dump():
@@ -204,11 +439,26 @@ def create_app() -> FastAPI:
 
     @app.get("/api/segments")
     async def get_segments(limit: int = 50, offset: int = 0):
-        """Get recent segments from the ring buffer."""
+        """Get recent segments from the ring buffer.
+
+        The live poll is metadata only. Embedded MP3 bytes stay on the
+        stored segment for internal transport and other readers; playback
+        loads the clip from /api/audio/{filename}.
+        """
         if _store is None:
             return JSONResponse({"error": "Store not initialized"}, status_code=503)
-        segments = _store.get_segments(limit=limit, offset=offset)
+        segments = [
+            _segment_without_embedded_audio(segment)
+            for segment in _store.get_segments(limit=limit, offset=offset)
+        ]
         return JSONResponse({"segments": segments, "count": len(segments)})
+
+    @app.get("/api/dropped-opens")
+    async def get_dropped_opens():
+        """Get compact, last-hour rows for opens rejected by quality filters."""
+        if _store is None:
+            return JSONResponse({"error": "Store not initialized"}, status_code=503)
+        return JSONResponse({"dropped_opens": _store.get_dropped_opens()})
 
     @app.get("/api/frequencies")
     async def get_frequencies():
@@ -284,6 +534,26 @@ def create_app() -> FastAPI:
 
         return JSONResponse(status)
 
+    @app.get("/api/status-strip")
+    async def get_status_strip():
+        """Receiver alive, gain, squelch in dB SNR, and last-hour open counts."""
+        stats = {}
+        entries = []
+        if _get_pipeline_stats:
+            try:
+                stats = _get_pipeline_stats() or {}
+            except Exception:
+                stats = {}
+        if _get_audit_entries:
+            try:
+                try:
+                    entries = _get_audit_entries(limit=500) or []
+                except TypeError:
+                    entries = _get_audit_entries() or []
+            except Exception:
+                entries = []
+        return JSONResponse(build_status_strip(stats, entries, now=time.time()))
+
     @app.get("/api/spectrum")
     async def get_spectrum():
         """Get spectrum data for bar chart + waterfall display."""
@@ -318,7 +588,7 @@ def create_app() -> FastAPI:
     @app.get("/api/config")
     async def get_config():
         """Return node config for the dashboard client."""
-        return JSONResponse({"timezone": _timezone, "node_id": _node_id, "metro": _metro})
+        return JSONResponse({"timezone": _resolved_timezone(), "node_id": _node_id, "metro": _metro})
 
     @app.get("/api/warnings")
     async def get_warnings():
@@ -441,30 +711,20 @@ def create_app() -> FastAPI:
 
     @app.get("/events/logs")
     async def sse_logs(request: Request):
-        """SSE stream of container log lines (stdout of PID 1)."""
-        log_path = "/proc/1/fd/1"
+        """SSE stream of receiver log lines. Recent lines first, then the tail.
+
+        NODUS_EDGE_LOG_PATH overrides the default stdout of PID 1 so tests can
+        point at a file. It does not change where the receiver writes logs.
+        """
+        log_path = os.environ.get("NODUS_EDGE_LOG_PATH", "/proc/1/fd/1")
 
         async def log_generator():
-            # Send backlog (last 50 lines)
-            try:
-                proc_backlog = await asyncio.create_subprocess_exec(
-                    "tail", "-n", "50", log_path,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.DEVNULL,
-                )
-                stdout, _ = await proc_backlog.communicate()
-                for line in stdout.decode(errors="replace").splitlines():
-                    event = json.dumps({
-                        "line": line,
-                        "ts": datetime.now(timezone.utc).isoformat(),
-                    })
-                    yield f"data: {event}\n\n"
-            except Exception:
-                pass
-
-            # Stream live lines
+            # One follow from the last 200 lines. A separate backlog dump then
+            # a second tail -n 0 does not deliver lines written after connect:
+            # the dump blocks the generator and the follow starts too late.
+            # stdbuf keeps tail from block-buffering that pipe.
             proc = await asyncio.create_subprocess_exec(
-                "tail", "-f", "-n", "0", log_path,
+                "stdbuf", "-oL", "tail", "-n", "200", "-f", log_path,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
             )
@@ -628,12 +888,20 @@ def create_app() -> FastAPI:
 
     @app.post("/api/restart", dependencies=[Depends(_require_dashboard_token)])
     async def request_restart():
-        """Write a restart signal file for the container entrypoint to detect."""
-        signal_path = Path("/data/.restart-signal")
+        """Restart the process that is serving this page.
+
+        Container installs still write the entrypoint signal file. Host installs
+        restart nodus-edge.service. The dashboard button posts this same URL.
+        """
+        runtime = detect_runtime()
         try:
+            if runtime == "host":
+                restart_host_service(["systemctl", "restart", "nodus-edge.service"])
+                return JSONResponse({"status": "host service restart requested", "target": "host"})
+            signal_path = container_restart_signal()
             signal_path.parent.mkdir(parents=True, exist_ok=True)
             signal_path.write_text("restart requested from dashboard")
-            return JSONResponse({"status": "restart signal written"})
+            return JSONResponse({"status": "restart signal written", "target": "container"})
         except Exception as e:
             return JSONResponse({"error": str(e)}, status_code=500)
 
@@ -1295,12 +1563,21 @@ def create_app() -> FastAPI:
 
     # --- Static files (SPA) ---
 
+    @app.get("/kiosk")
+    async def kiosk():
+        """Serve the read-only wall kiosk."""
+        kiosk_path = STATIC_DIR / "kiosk.html"
+        if kiosk_path.exists():
+            return HTMLResponse(kiosk_path.read_text())
+        return HTMLResponse("<h1>Kiosk files not found</h1>", status_code=500)
+
     @app.get("/")
     async def index():
         """Serve the dashboard SPA."""
         index_path = STATIC_DIR / "index.html"
         if index_path.exists():
-            return HTMLResponse(index_path.read_text())
+            html = runtime_page(index_path.read_text(), detect_runtime())
+            return HTMLResponse(html)
         return HTMLResponse("<h1>Dashboard files not found</h1>", status_code=500)
 
     # Mount static files for CSS/JS
@@ -1375,7 +1652,7 @@ def start_dashboard(
     """
     global _store, _cache, _health_url, _node_id, _squelch_snr, _timezone, _metro, _env_path
     global _startup_warnings, _get_segment_warnings, _dashboard_token
-    global _get_pipeline_stats, _rem_checkin
+    global _get_pipeline_stats, _get_audit_entries, _rem_checkin
     _store = store
     _cache = cache
     _health_url = f"http://127.0.0.1:{health_port}"
@@ -1392,6 +1669,7 @@ def start_dashboard(
 
     # Pipeline stats + REM check-in for auto-diagnostics
     _get_pipeline_stats = kwargs.pop("get_pipeline_stats", None)
+    _get_audit_entries = kwargs.pop("get_audit_entries", None)
     _rem_checkin = kwargs.pop("rem_checkin", None)
 
     # Env path for settings editor

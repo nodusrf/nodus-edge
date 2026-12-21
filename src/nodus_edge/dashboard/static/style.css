@@ -348,6 +348,43 @@ body {
     border-radius: 4px;
 }
 
+/* Filtered squelch opens */
+.dropped-opens-lane {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--yellow);
+    border-radius: 8px;
+    padding: 12px 16px;
+    margin-bottom: 16px;
+}
+
+.dropped-opens-title {
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    margin-bottom: 8px;
+    text-transform: uppercase;
+}
+
+.dropped-open-row {
+    align-items: center;
+    border-top: 1px solid var(--border);
+    color: var(--text-secondary);
+    display: flex;
+    flex-wrap: wrap;
+    font-size: 13px;
+    gap: 10px;
+    padding: 8px 0;
+}
+
+.dropped-open-freq {
+    color: var(--freq);
+    font-family: monospace;
+    font-weight: 600;
+    min-width: 100px;
+}
+
 /* APRS packet cards */
 .segment-card.aprs {
     border-left: 3px solid #0ea5e9;
@@ -613,6 +650,73 @@ body {
         transparent 1px,
         transparent 3px
     ) !important;
+}
+
+/* Last-hour squelch open marks. Not-opened is a short gray stub.
+   Opening-and-dropped is a full amber bar, distinct from gray. */
+.spectrum-tick.not-opened {
+    opacity: 0.85;
+    top: 35%;
+    bottom: 35%;
+    background: #64748b !important;
+    box-shadow: none;
+}
+
+.spectrum-tick.opening-dropped {
+    opacity: 1;
+    background: #f59e0b !important;
+    box-shadow: 0 0 0 1px #b45309;
+}
+
+.spectrum-tick.passed.opening-dropped {
+    background: linear-gradient(to right, #22c55e 50%, #f59e0b 50%) !important;
+    box-shadow: none;
+}
+
+.spectrum-tick.passed:not(.opening-dropped) {
+    opacity: 1;
+}
+
+.open-mark {
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.open-mark-not-opened {
+    color: #94a3b8;
+}
+
+.open-mark-opening-dropped {
+    color: #f59e0b;
+    font-weight: 650;
+}
+
+.open-mark-passed {
+    color: #86efac;
+}
+
+tr.not-opened td {
+    opacity: 0.75;
+}
+
+tr.opening-dropped td:first-child .status-dot {
+    background: #f59e0b;
+    box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.35);
+}
+
+.open-mark-swatch.not-opened {
+    background: #64748b;
+    height: 4px;
+    align-self: center;
+}
+
+.open-mark-swatch.opening-dropped {
+    background: #f59e0b;
+    box-shadow: 0 0 0 1px #b45309;
+}
+
+.open-mark-swatch.passed {
+    background: #22c55e;
 }
 
 /* Tick tooltip */
@@ -1303,6 +1407,22 @@ body {
 }
 
 /* ========== Validation Warnings Banner ========== */
+
+.status-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 20px;
+    padding: 8px 12px;
+    margin-bottom: 12px;
+    border: 1px solid var(--border, #334155);
+    border-radius: var(--radius, 6px);
+    font-size: 0.8rem;
+    font-family: 'JetBrains Mono', monospace;
+    color: var(--text-muted, #94a3b8);
+}
+
+.status-strip [data-strip="alive"][data-alive="1"] { color: var(--green, #22c55e); }
+.status-strip [data-strip="alive"][data-alive="0"] { color: var(--red, #ef4444); }
 
 .warnings-banner {
     padding: 0;

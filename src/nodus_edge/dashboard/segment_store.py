@@ -21,6 +21,75 @@ logger = structlog.get_logger(__name__)
 # Max signal samples per channel (120 = 30 min at one sample per ~15s)
 _SIGNAL_HISTORY_MAXLEN = 120
 _SIGNAL_HISTORY_WINDOW_SEC = 1800  # 30 minutes
+_OPEN_WINDOW_SEC = 3600  # last hour of squelch opens
+
+
+def channel_activity(events, now: float) -> Dict[Any, Dict[str, int]]:
+    """Count kept and dropped opens per frequency inside the last hour.
+
+    Events older than one hour are ignored. Each event is
+    ``{"freq", "kind": "kept"|"dropped", "ts"}``.
+    """
+    cutoff = now - _OPEN_WINDOW_SEC
+    totals: Dict[Any, Dict[str, int]] = {}
+    for event in events:
+        ts = event.get("ts")
+        if ts is None or ts < cutoff or ts > now:
+            continue
+        kind = event.get("kind")
+        freq = event.get("freq")
+        if freq is None or kind not in ("kept", "dropped"):
+            continue
+        row = totals.setdefault(freq, {"passed": 0, "dropped": 0})
+        if kind == "kept":
+            row["passed"] += 1
+        else:
+            row["dropped"] += 1
+    return totals
+
+
+def channel_open_marks(activity, catalog=None) -> List[Dict[str, Any]]:
+    """Marks for Spectrum and the frequency list.
+
+    ``not-opened`` and ``opening-dropped`` are different strings.
+    A channel with both kept segments and dropped opens uses
+    ``passed+opening-dropped``.
+    """
+    activity = activity or {}
+    ordered: List[Any] = []
+    seen = set()
+    for freq in list(catalog or []):
+        if freq not in seen:
+            ordered.append(freq)
+            seen.add(freq)
+    for freq in activity:
+        if freq not in seen:
+            ordered.append(freq)
+            seen.add(freq)
+
+    rows: List[Dict[str, Any]] = []
+    for freq in ordered:
+        counts = activity.get(freq) or {}
+        passed = int(counts.get("passed", 0))
+        dropped = int(counts.get("dropped", 0))
+        opening_dropped = dropped >= 1
+        not_opened = passed == 0 and dropped == 0
+        parts: List[str] = []
+        if passed >= 1:
+            parts.append("passed")
+        if opening_dropped:
+            parts.append("opening-dropped")
+        if not_opened:
+            parts.append("not-opened")
+        rows.append({
+            "freq": freq,
+            "passed": passed,
+            "dropped": dropped,
+            "opening_dropped": opening_dropped,
+            "not_opened": not_opened,
+            "mark": "+".join(parts),
+        })
+    return rows
 
 
 class SegmentStore:
@@ -37,6 +106,7 @@ class SegmentStore:
     def __init__(self, max_segments: int = 500):
         self._max_segments = max_segments
         self._segments: deque = deque(maxlen=max_segments)
+        self._dropped_opens: deque = deque(maxlen=max_segments)
         self._lock = Lock()
 
         # Frequency stats: freq_hz -> {last_heard, count, callsigns}
@@ -57,6 +127,8 @@ class SegmentStore:
         self._signal_history: Dict[int, deque] = {}
         # Ordered list of all channel frequencies (Hz)
         self._all_channels: List[int] = []
+        # Recent squelch opens: (ts, freq_mhz, "kept"|"dropped")
+        self._open_events: deque = deque()
 
         # Recommended squelch EMA state
         self._recommended_ema: Optional[float] = None
@@ -109,6 +181,8 @@ class SegmentStore:
                         self._signal_history[freq_hz] = deque(maxlen=_SIGNAL_HISTORY_MAXLEN)
                     self._signal_history[freq_hz].append((now.timestamp(), signal_db))
 
+                self._record_open_locked(freq_hz / 1_000_000, "kept", now.timestamp())
+
             # Update hourly traffic
             hour_key = now.strftime("%Y-%m-%d-%H")
             self._hourly_traffic[hour_key] += 1
@@ -125,6 +199,67 @@ class SegmentStore:
 
         # Broadcast to SSE clients (non-blocking)
         self._broadcast_sse(segment_data)
+
+    def add_dropped_open(self, open_data: Dict[str, Any]) -> None:
+        """Record a quality-filtered open without adding it to the passed feed."""
+        with self._lock:
+            self._dropped_opens.append(open_data)
+            # Also feed the Spectrum / frequency-list open marks (#25).
+            frequency_hz = open_data.get("frequency_hz")
+            if frequency_hz:
+                when = time.time()
+                stamp = open_data.get("timestamp")
+                if isinstance(stamp, str):
+                    try:
+                        when = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+                    except ValueError:
+                        pass
+                self._record_open_locked(frequency_hz / 1_000_000, "dropped", when)
+
+    def get_dropped_opens(self, window_seconds: int = 3600) -> List[Dict[str, Any]]:
+        """Group recent dropped opens by frequency and rejection reason."""
+        cutoff = datetime.now(timezone.utc).timestamp() - window_seconds
+        grouped: Dict[tuple, Dict[str, Any]] = {}
+        with self._lock:
+            opens = list(self._dropped_opens)
+        for open_data in opens:
+            timestamp = open_data.get("timestamp")
+            try:
+                opened_at = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            except (AttributeError, ValueError):
+                continue
+            if opened_at.timestamp() < cutoff:
+                continue
+            frequency_hz = open_data.get("frequency_hz")
+            drop_reason = open_data.get("drop_reason") or "dropped"
+            if not frequency_hz:
+                continue
+            key = (frequency_hz, drop_reason)
+            row = grouped.setdefault(key, {
+                "frequency_hz": frequency_hz,
+                "frequency_mhz": frequency_hz / 1_000_000,
+                "drop_reason": drop_reason,
+                "count": 0,
+                "durations": [],
+                "last_open": timestamp,
+                "example_audio_filename": open_data.get("audio_filename"),
+            })
+            row["count"] += 1
+            duration = open_data.get("duration_seconds")
+            if isinstance(duration, (int, float)):
+                row["durations"].append(duration)
+            if opened_at > datetime.fromisoformat(row["last_open"].replace("Z", "+00:00")):
+                row["last_open"] = timestamp
+            if not row["example_audio_filename"] and open_data.get("audio_filename"):
+                row["example_audio_filename"] = open_data["audio_filename"]
+        rows = []
+        for row in grouped.values():
+            durations = row.pop("durations")
+            row["typical_duration_seconds"] = round(
+                sum(durations) / len(durations), 1
+            ) if durations else None
+            rows.append(row)
+        return sorted(rows, key=lambda row: row["last_open"], reverse=True)
 
     def get_segments(self, limit: int = 50, offset: int = 0) -> List[Dict[str, Any]]:
         """Get recent segments from the ring buffer."""
@@ -152,6 +287,7 @@ class SegmentStore:
                     if recent:
                         entry["avg_signal_db"] = round(sum(recent) / len(recent), 1)
                 result[str(freq_hz)] = entry
+            self._attach_open_marks_locked(result)
             return result
 
     def get_traffic_stats(self) -> Dict[str, Any]:
@@ -236,6 +372,22 @@ class SegmentStore:
                     "frequency_mhz": freq_hz / 1_000_000,
                     "signals": signals,
                 })
+            marks = self._marks_by_mhz_locked()
+            for ch in result:
+                mark = marks.get(ch["frequency_mhz"])
+                if mark is None:
+                    mark = {
+                        "mark": "not-opened",
+                        "opening_dropped": False,
+                        "not_opened": True,
+                        "passed": 0,
+                        "dropped": 0,
+                    }
+                ch["open_mark"] = mark["mark"]
+                ch["opening_dropped"] = mark["opening_dropped"]
+                ch["not_opened"] = mark["not_opened"]
+                ch["passed"] = mark["passed"]
+                ch["dropped_opens"] = mark["dropped"]
             return result
 
     def get_recommended_squelch_db(self) -> Optional[float]:
@@ -319,6 +471,50 @@ class SegmentStore:
         """Push a notification event to all SSE subscribers."""
         event = {"__type": "notification", **notif}
         self._broadcast_sse(event)
+
+    def note_dropped_open(self, frequency_hz: int, ts: Optional[float] = None) -> None:
+        """Record a squelch open that the quality filter did not keep."""
+        if not frequency_hz:
+            return
+        when = time.time() if ts is None else ts
+        with self._lock:
+            self._record_open_locked(frequency_hz / 1_000_000, "dropped", when)
+
+    def _record_open_locked(self, freq_mhz: float, kind: str, ts: float) -> None:
+        self._open_events.append((ts, freq_mhz, kind))
+        cutoff = ts - _OPEN_WINDOW_SEC
+        while self._open_events and self._open_events[0][0] < cutoff:
+            self._open_events.popleft()
+
+    def _marks_by_mhz_locked(self) -> Dict[float, Dict[str, Any]]:
+        events = [
+            {"freq": freq, "kind": kind, "ts": ts}
+            for ts, freq, kind in self._open_events
+        ]
+        catalog = [hz / 1_000_000 for hz in self._all_channels]
+        rows = channel_open_marks(channel_activity(events, time.time()), catalog=catalog)
+        return {row["freq"]: row for row in rows}
+
+    def _attach_open_marks_locked(self, result: Dict[str, Any]) -> None:
+        """Add last-hour open marks, including catalog channels with no segments."""
+        for freq_mhz, mark in self._marks_by_mhz_locked().items():
+            freq_hz = int(round(freq_mhz * 1_000_000))
+            key = str(freq_hz)
+            entry = result.get(key)
+            if entry is None:
+                entry = {
+                    "frequency_hz": freq_hz,
+                    "frequency_mhz": freq_mhz,
+                    "last_heard": None,
+                    "count": 0,
+                    "callsigns": [],
+                }
+                result[key] = entry
+            entry["open_mark"] = mark["mark"]
+            entry["opening_dropped"] = mark["opening_dropped"]
+            entry["not_opened"] = mark["not_opened"]
+            entry["passed"] = mark["passed"]
+            entry["dropped_opens"] = mark["dropped"]
 
     def _prune_hourly_traffic(self, now: datetime) -> None:
         """Remove hourly buckets older than 25 hours."""
