@@ -17,7 +17,4 @@ jobs:
       - name: Install test dependencies
         run: pip install pytest fastapi httpx structlog uvicorn py-mini-racer pydantic pydantic-settings numpy watchdog requests
       - name: Run pytest
-        # Issue #45: the five warnings-banner tests fail on main with a JS parse
-        # error. They stay out of this required check until that issue is fixed.
-        # Everything else, including tests outside the default testpaths, runs.
-        run: pytest src tests --ignore=tests/dashboard/test_warnings_banner_bandwidth.py
+        run: pytest src tests
