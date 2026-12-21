@@ -10,6 +10,9 @@
     main { display: grid; grid-template-columns: 1.3fr 1fr; gap: 1rem; }
     section { background: #111d30; border: 1px solid #263b58; border-radius: .6rem; padding: 1rem; min-height: 12rem; }
     #kiosk-map { min-height: 24rem; background: linear-gradient(145deg, #152946, #0e1828); }
+    #map-content { position: relative; height: 22rem; }
+    .marker { position: absolute; transform: translate(-50%, -50%); font: inherit; color: inherit; background: #1b2b45; border: 2px solid #6b7c93; border-radius: .4rem; padding: .2rem .4rem; }
+    .marker.active { border-color: #7ee2b8; } .marker.idle { opacity: .65; } .marker.listener { border-color: #8fc8ff; } .marker.chosen { background: #2c4c75; }
     h2 { font-size: 1rem; margin-top: 0; color: #8fc8ff; } ul { padding-left: 1.2rem; margin: .5rem 0; }
     #feed-content { font-size: 1.5rem; line-height: 1.4; } #feed-content li { margin-bottom: .5rem; }
     .empty { color: #9bacbf; } .callsign { color: #7ee2b8; font-weight: 700; }
@@ -26,17 +29,18 @@
   <script>
     const text = value => document.createTextNode(value || '—');
     const frequency = value => value ? `${(value / 1000000).toFixed(4)} MHz` : 'Unknown frequency';
-    async function refresh() {
-      const [segmentsResponse, frequenciesResponse, trafficResponse] = await Promise.all([
-        fetch('/api/segments?limit=12'), fetch('/api/frequencies'), fetch('/api/traffic')
-      ]);
-      const segments = (await segmentsResponse.json()).segments || [];
-      const frequencies = Object.values((await frequenciesResponse.json()).frequencies || {});
-      const traffic = await trafficResponse.json();
+    let chosen = null;
+    let segments = [];
+    let picture = { listener: null, repeaters: [] };
+    const name = item => item.callsign || frequency(item.frequency_hz);
+    const stations = item => item.stations.length ? ` · ${item.stations.join(', ')}` : '';
+    function renderFeed() {
       const feed = document.getElementById('feed-content'); feed.replaceChildren();
-      if (!segments.length) feed.innerHTML = '<li>No kept activity yet.</li>';
+      const shown = segments.filter(segment => !chosen || (segment.rf_channel || {}).frequency_hz === chosen)
+        .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)).slice(0, 12);
+      if (!shown.length) feed.innerHTML = '<li>No kept activity yet.</li>';
       feed.classList.remove('empty');
-      segments.slice().sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)).forEach(segment => {
+      shown.forEach(segment => {
         const item = document.createElement('li');
         const call = document.createElement('span'); call.className = 'callsign';
         const heard = (segment.detected_callsigns || []).join(', ');
@@ -44,11 +48,45 @@
         item.append(text(`${frequency((segment.rf_channel || {}).frequency_hz)} `), call, text((segment.transcription || {}).text || 'Audio only'));
         feed.append(item);
       });
-      const network = document.getElementById('network-content'); network.replaceChildren();
-      if (!frequencies.length) network.innerHTML = '<li>No monitored repeaters available.</li>';
-      frequencies.forEach(item => { const row = document.createElement('li'); row.append(text(`${item.repeater_callsign || frequency(item.frequency_hz)}${item.repeater_city ? ` — ${item.repeater_city}` : ''}`)); network.append(row); });
+    }
+    function renderMap() {
       const map = document.getElementById('map-content'); map.replaceChildren();
-      map.append(text(frequencies.length ? `${frequencies.length} monitored repeater${frequencies.length === 1 ? '' : 's'} shown in the network list.` : 'No monitored repeater positions available.'));
+      map.classList.remove('empty');
+      const located = picture.repeaters.filter(item => item.latitude !== null);
+      const points = picture.listener ? located.concat([picture.listener]) : located;
+      if (!points.length) { map.append(text('No monitored repeater positions available.')); return; }
+      const lats = points.map(p => p.latitude), lons = points.map(p => p.longitude);
+      const south = Math.min(...lats), north = Math.max(...lats), west = Math.min(...lons), east = Math.max(...lons);
+      const place = (element, p) => {
+        element.style.left = `${east > west ? 12 + 76 * (p.longitude - west) / (east - west) : 50}%`;
+        element.style.top = `${north > south ? 12 + 76 * (north - p.latitude) / (north - south) : 50}%`;
+        map.append(element);
+      };
+      if (picture.listener) {
+        const here = document.createElement('div'); here.className = 'marker listener';
+        here.append(text('This listener')); place(here, picture.listener);
+      }
+      located.forEach(item => {
+        const marker = document.createElement('button');
+        const state = item.active ? 'active' : 'idle';
+        marker.className = `marker ${state}${chosen === item.frequency_hz ? ' chosen' : ''}`;
+        marker.append(text(`${name(item)} (${state})${stations(item)}`));
+        marker.onclick = () => { chosen = chosen === item.frequency_hz ? null : item.frequency_hz; renderMap(); renderFeed(); };
+        place(marker, item);
+      });
+    }
+    async function refresh() {
+      const [segmentsResponse, mapResponse, trafficResponse] = await Promise.all([
+        fetch('/api/segments?limit=50'), fetch('/api/kiosk-map'), fetch('/api/traffic')
+      ]);
+      segments = (await segmentsResponse.json()).segments || [];
+      picture = await mapResponse.json();
+      picture.repeaters = picture.repeaters || [];
+      const traffic = await trafficResponse.json();
+      renderFeed(); renderMap();
+      const network = document.getElementById('network-content'); network.replaceChildren();
+      if (!picture.repeaters.length) network.innerHTML = '<li>No monitored repeaters available.</li>';
+      picture.repeaters.forEach(item => { const row = document.createElement('li'); row.append(text(`${name(item)}${item.city ? ` — ${item.city}` : ''}${stations(item)}`)); network.append(row); });
       document.getElementById('insight-content').textContent = `${traffic.total_segments || segments.length} kept segments; ${traffic.unique_callsigns || 0} callsigns heard.`;
     }
     refresh(); setInterval(refresh, 15000);

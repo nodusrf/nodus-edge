@@ -26,6 +26,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from .kiosk_map import build_kiosk_map
 from .segment_store import SegmentStore
 from .sync_cache import SyncCache
 
@@ -217,6 +218,8 @@ _node_id: str = "unknown"
 _squelch_snr: float = 9.7
 _timezone: str = ""
 _metro: str = ""
+_latitude: Optional[float] = None
+_longitude: Optional[float] = None
 
 
 def _host_iana_zone() -> str:
@@ -338,6 +341,8 @@ def _maybe_auto_dump():
 _ENV_FIELDS: Dict[str, dict] = {
     "NODUS_EDGE_NODE_ID":                        {"label": "Node ID",               "cat": "Node"},
     "NODUS_EDGE_METRO":                          {"label": "Metro Area",            "cat": "Node"},
+    "NODUS_EDGE_LATITUDE":                       {"label": "Latitude",              "cat": "Node"},
+    "NODUS_EDGE_LONGITUDE":                      {"label": "Longitude",             "cat": "Node"},
     "NODUS_EDGE_TIMEZONE":                       {"label": "Timezone",              "cat": "Node"},
     "NODUS_EDGE_FM_FREQUENCIES":                 {"label": "Frequencies (Hz JSON)",  "cat": "Scanner"},
     "NODUS_EDGE_FM_CORE_FREQUENCIES":            {"label": "Core Frequencies",       "cat": "Scanner"},
@@ -502,6 +507,21 @@ def create_app() -> FastAPI:
             "frequencies": freq_stats,
             "synced": synced,
         })
+
+    @app.get("/api/kiosk-map")
+    async def get_kiosk_map():
+        """Listener and monitored repeater positions for the wall kiosk."""
+        if _store is None:
+            return JSONResponse({"error": "Store not initialized"}, status_code=503)
+        listener = None
+        if _latitude is not None and _longitude is not None:
+            listener = (_latitude, _longitude)
+        return JSONResponse(build_kiosk_map(
+            _store.get_spectrum_data(),
+            _store.get_frequency_stats(),
+            _cache.get_repeaters() if _cache and _cache.has_repeaters else [],
+            listener,
+        ))
 
     @app.get("/api/traffic")
     async def get_traffic():
@@ -1652,6 +1672,7 @@ def start_dashboard(
     """
     global _store, _cache, _health_url, _node_id, _squelch_snr, _timezone, _metro, _env_path
     global _startup_warnings, _get_segment_warnings, _dashboard_token
+    global _latitude, _longitude
     global _get_pipeline_stats, _get_audit_entries, _rem_checkin
     _store = store
     _cache = cache
@@ -1659,6 +1680,8 @@ def start_dashboard(
     _node_id = node_id
     _timezone = kwargs.pop("timezone", "") or ""
     _metro = kwargs.pop("metro", "") or ""
+    _latitude = kwargs.pop("latitude", None)
+    _longitude = kwargs.pop("longitude", None)
     _dashboard_token = kwargs.pop("dashboard_token", "") or ""
 
     # Startup warnings from validation

@@ -34,6 +34,13 @@ class Settings(BaseSettings):
     node_id: str = get_default_node_id()
     metro: str = ""  # Metro area slug (e.g., "phoenix", "omaha")
     callsign: str = ""  # Operator callsign (empty = anonymous node)
+    latitude: Optional[float] = None  # Listener position, shown on the wall kiosk
+    longitude: Optional[float] = None
+
+    @field_validator("latitude", "longitude", mode="before")
+    @classmethod
+    def _blank_position_is_unset(cls, value):
+        return None if value == "" else value
 
     # Radio mode: p25 (SDRTrunk/Trunk Recorder), fm (ham radio), gmrs (GMRS/FRS),
     # hf (HF amateur), or aprs (packet). gmrs uses the same FM scanner pipeline.
