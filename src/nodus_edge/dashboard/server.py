@@ -572,13 +572,8 @@ def create_app() -> FastAPI:
 
         result = {
             "channels": channels,
-            "squelch_db": -_squelch_snr * 3,  # dBFS for UI display
+            "squelch_snr_db": _squelch_snr,
         }
-
-        # Include recommended squelch if available
-        rec_db = _store.get_recommended_squelch_db()
-        if rec_db is not None:
-            result["recommended_squelch_db"] = rec_db
 
         return JSONResponse(result)
 
@@ -920,12 +915,12 @@ def create_app() -> FastAPI:
 
         try:
             body = await request.json()
-            squelch_db = body.get("squelch_db")
-            if squelch_db is None:
-                return JSONResponse({"error": "squelch_db required"}, status_code=400)
-
-            # Convert dBFS → SNR for internal airband pipeline
-            snr_db = -float(squelch_db) / 3
+            snr_db = body.get("squelch_snr_db")
+            if snr_db is None:
+                return JSONResponse({"error": "squelch_snr_db required"}, status_code=400)
+            snr_db = float(snr_db)
+            if not (1.0 <= snr_db <= 20.0):
+                return JSONResponse({"error": "squelch_snr_db must be 1.0–20.0"}, status_code=400)
 
             # Proxy to health server
             async with httpx.AsyncClient(timeout=10.0) as client:
