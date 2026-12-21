@@ -1416,9 +1416,10 @@
             const data = await resp.json();
             spectrum.channels = data.channels || [];
             // Convert squelch SNR to approximate dB threshold
-            spectrum.squelchDb = data.squelch_db ?? -18;
+            // Chart axis is signal level in dB; the squelch setting is dB SNR (rtl_airband dB ~= -3 x SNR).
+            spectrum.squelchDb = data.squelch_snr_db != null ? -3 * data.squelch_snr_db : -18;
             // Recommended squelch (raw dB, may be null)
-            spectrum.recommendedDb = data.recommended_squelch_db || null;
+            // The recommended-squelch value is no longer served by /api/spectrum (#9).
             updateSquelchHint();
 
             // Init bar levels
@@ -1961,8 +1962,9 @@
         try {
             const resp = await fetch('/api/spectrum');
             const data = await resp.json();
-            spectrum.squelchDb = data.squelch_db ?? -18;
-            spectrum.recommendedDb = data.recommended_squelch_db || null;
+            // Chart axis is signal level in dB; the squelch setting is dB SNR (rtl_airband dB ~= -3 x SNR).
+            spectrum.squelchDb = data.squelch_snr_db != null ? -3 * data.squelch_snr_db : -18;
+            // The recommended-squelch value is no longer served by /api/spectrum (#9).
             updateSquelchHint();
         } catch (err) {
             // Non-critical
