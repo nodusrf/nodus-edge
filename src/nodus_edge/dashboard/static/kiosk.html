@@ -11,6 +11,7 @@
     section { background: #111d30; border: 1px solid #263b58; border-radius: .6rem; padding: 1rem; min-height: 12rem; }
     #kiosk-map { min-height: 24rem; background: linear-gradient(145deg, #152946, #0e1828); }
     h2 { font-size: 1rem; margin-top: 0; color: #8fc8ff; } ul { padding-left: 1.2rem; margin: .5rem 0; }
+    #feed-content { font-size: 1.5rem; line-height: 1.4; } #feed-content li { margin-bottom: .5rem; }
     .empty { color: #9bacbf; } .callsign { color: #7ee2b8; font-weight: 700; }
   </style>
 </head>
@@ -34,7 +35,15 @@
       const traffic = await trafficResponse.json();
       const feed = document.getElementById('feed-content'); feed.replaceChildren();
       if (!segments.length) feed.innerHTML = '<li>No kept activity yet.</li>';
-      segments.forEach(segment => { const item = document.createElement('li'); item.append(text(`${frequency(segment.frequency_hz)} `)); const call = document.createElement('span'); call.className = 'callsign'; call.append(text(segment.callsign || segment.transcript || 'Activity')); item.append(call); feed.append(item); });
+      feed.classList.remove('empty');
+      segments.slice().sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)).forEach(segment => {
+        const item = document.createElement('li');
+        const call = document.createElement('span'); call.className = 'callsign';
+        const heard = (segment.detected_callsigns || []).join(', ');
+        if (heard) call.append(text(`${heard}: `));
+        item.append(text(`${frequency((segment.rf_channel || {}).frequency_hz)} `), call, text((segment.transcription || {}).text || 'Audio only'));
+        feed.append(item);
+      });
       const network = document.getElementById('network-content'); network.replaceChildren();
       if (!frequencies.length) network.innerHTML = '<li>No monitored repeaters available.</li>';
       frequencies.forEach(item => { const row = document.createElement('li'); row.append(text(`${item.repeater_callsign || frequency(item.frequency_hz)}${item.repeater_city ? ` — ${item.repeater_city}` : ''}`)); network.append(row); });
