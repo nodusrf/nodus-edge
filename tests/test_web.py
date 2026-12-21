@@ -46,7 +46,7 @@ def _segment(timestamp, text, signal_type, callsigns=()):
     }
 
 
-def _feed_rows(segments, dropped=(), kiosk_map=None, choose=None, region="feed-content"):
+def _feed_rows(segments, dropped=(), kiosk_map=None, choose=None, region="feed-content", insight=None):
     """Run the kiosk script against a stub document and return the feed rows.
 
     V8 here has no async/await, so fetch returns synchronously.
@@ -58,7 +58,7 @@ def _feed_rows(segments, dropped=(), kiosk_map=None, choose=None, region="feed-c
         "/api/segments": {"segments": segments},
         "/api/dropped-opens": {"dropped_opens": list(dropped)},
         "/api/kiosk-map": kiosk_map or {"listener": None, "repeaters": []},
-        "/api/traffic": {},
+        "/api/kiosk-insight": insight or {},
     }
     ctx = MiniRacer()
     ctx.eval(
@@ -194,3 +194,26 @@ def test_kiosk_repeater_choice_filters_feed(monkeypatch):
     rows = _feed_rows(segments, kiosk_map=data, choose="K0BBB")
 
     assert len(rows) == 1 and "other machine" in rows[0]
+
+
+def test_kiosk_insight_lists_openings_drops_and_missing_beacons(monkeypatch):
+    store = SegmentStore()
+    store.set_expected_beacons([147000000])
+    store.add_segment(_segment("2026-12-20T10:00:00Z", "hello", "voice"))
+    store.note_dropped_open(146940000)
+    monkeypatch.setattr(server, "_store", store)
+
+    def rows():
+        data = _client().get("/api/kiosk-insight").json()
+        return _feed_rows([], insight=data, region="insight-content")
+
+    # No warning until a full hour has been listened to.
+    assert not any("147.0000" in row for row in rows())
+
+    store._listening_since -= 3600
+    shown = rows()
+    assert any("146.9400" in row and "1 kept" in row and "1 dropped" in row for row in shown)
+    assert any("not heard" in row and "147.0000" in row for row in shown)
+
+    store.note_dropped_open(147000000)
+    assert not any("not heard" in row for row in rows())

@@ -523,6 +523,13 @@ def create_app() -> FastAPI:
             listener,
         ))
 
+    @app.get("/api/kiosk-insight")
+    async def get_kiosk_insight():
+        """Openings, drops, and missing beacons for the wall kiosk."""
+        if _store is None:
+            return JSONResponse({"error": "Store not initialized"}, status_code=503)
+        return JSONResponse(_store.get_insight())
+
     @app.get("/api/traffic")
     async def get_traffic():
         """Get traffic overview stats."""
@@ -1707,6 +1714,15 @@ def start_dashboard(
         store.init_channels(channel_frequencies)
     if squelch_snr_db is not None:
         _squelch_snr = float(squelch_snr_db)
+
+    expected = []
+    for item in str(kwargs.get("expected_beacons") or "").split(","):
+        try:
+            expected.append(round(float(item) * 1_000_000))
+        except (ValueError, OverflowError):
+            if item.strip():
+                logger.warning("Ignoring expected beacon frequency", value=item)
+    store.set_expected_beacons(expected)
 
     app = create_app()
 
