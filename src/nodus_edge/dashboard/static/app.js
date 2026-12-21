@@ -3053,11 +3053,37 @@
         }
     }
 
+    async function refreshStatusStrip() {
+        try {
+            const response = await fetch('/api/status-strip');
+            if (!response.ok) return;
+            const strip = await response.json();
+            document.querySelectorAll('[data-status-strip]').forEach(root => {
+                const set = (name, value) => {
+                    const el = root.querySelector('[data-strip="' + name + '"]');
+                    if (el) el.textContent = value;
+                };
+                const alive = Boolean(strip.alive);
+                const aliveEl = root.querySelector('[data-strip="alive"]');
+                if (aliveEl) aliveEl.dataset.alive = alive ? '1' : '0';
+                set('alive', 'Receiver ' + (alive ? 'alive' : 'not alive'));
+                set('gain', 'Gain ' + (strip.gain ?? '—'));
+                set('squelch', 'Squelch ' + (strip.squelch_snr_db ?? '—') + ' dB SNR');
+                set('opened', 'Opened ' + (strip.opened ?? 0));
+                set('kept', 'Kept ' + (strip.kept ?? 0));
+                set('dropped', 'Dropped ' + (strip.dropped ?? 0));
+            });
+        } catch (_) {
+            // Keep the static placeholders while the endpoint is unavailable.
+        }
+    }
+
     // Boot
     fetchConfig();
     loadInitialSegments();
     refreshDroppedOpens();
     connectSSE();
+    refreshStatusStrip();
     refreshStatus();
     checkVersion();
     refreshWarnings();
@@ -3077,6 +3103,7 @@
     setInterval(() => {
         refreshWarnings();
         refreshDroppedOpens();
+        refreshStatusStrip();
         const activeTab = document.querySelector('.tab-btn.active');
         if (activeTab) {
             const tab = activeTab.dataset.tab;

@@ -104,6 +104,14 @@ class EdgeDaemon:
     # Interval for scanning event logs for encrypted calls (seconds, P25 mode only)
     ENCRYPTED_SCAN_INTERVAL = 30
 
+    def _dashboard_stats(self) -> dict:
+        """Pipeline stats plus the live scanner fields the dashboard status strip reads."""
+        from nodus_edge.dashboard.server import scanner_status_for_strip
+
+        stats = dict(self.pipeline.get_stats()) if self.pipeline else {}
+        stats["scanner"] = scanner_status_for_strip(getattr(self, "fm_scanner", None))
+        return stats
+
     def __init__(self):
         self.mode = settings.mode
         self.p25_source = settings.p25_source if self.mode == "p25" else None
@@ -288,7 +296,8 @@ class EdgeDaemon:
                         message=reason,
                         severity="error",
                     )],
-                    get_pipeline_stats=self.pipeline.get_stats if self.pipeline else None,
+                    get_pipeline_stats=self._dashboard_stats,
+                    get_audit_entries=audit_log.get_recent,
                     rem_checkin=self.rem_checkin,
                 )
             except Exception as dash_err:
@@ -698,7 +707,8 @@ class EdgeDaemon:
                 env_path=Path("/app/.env"),
                 startup_warnings=startup_warnings,
                 get_segment_warnings=self.pipeline.get_segment_warning_counts,
-                get_pipeline_stats=self.pipeline.get_stats,
+                get_pipeline_stats=self._dashboard_stats,
+                get_audit_entries=audit_log.get_recent,
                 rem_checkin=self.rem_checkin,
             )
 

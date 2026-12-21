@@ -110,6 +110,99 @@ def runtime_page(html: str, runtime: str) -> str:
         )
     return html
 
+
+def _status_entry_time(entry: dict) -> Optional[float]:
+    """Return an audit entry timestamp as seconds since the epoch."""
+    value = entry.get("timestamp") or entry.get("ts") or entry.get("time")
+    if isinstance(value, (int, float)):
+        return float(value)
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def scanner_status_for_strip(scanner) -> dict:
+    """Receiver running / producing-audio state, gain, and squelch dB SNR from the live scanner.
+
+    Handles the three FM scanner backends: AirbandScanner (rtl_airband process),
+    FMScanner (rtl_fm), and AdaptiveFMScanner (which captures through an FMScanner).
+    """
+    if scanner is None:
+        return {"running": False, "producing_audio": False, "gain": None, "squelch_snr_db": None}
+
+    base = getattr(scanner, "_base_scanner", None)
+    adaptive = type(scanner).__name__ == "AdaptiveFMScanner"
+    source = base if base is not None else scanner
+
+    if adaptive:
+        thread = getattr(scanner, "_scan_thread", None)
+        running = (not scanner._shutdown.is_set()) and thread is not None and thread.is_alive()
+    elif hasattr(scanner, "is_running"):
+        running = bool(scanner.is_running)
+    else:
+        running = bool(getattr(scanner, "_running", False))
+
+    if hasattr(source, "_process") and hasattr(source, "_squelch_snr_db"):
+        # rtl_airband: the capture process decodes continuously while it is alive.
+        proc = getattr(source, "_process", None)
+        alive = proc is not None and proc.poll() is None
+        running = running and alive
+        producing = alive
+    else:
+        # rtl_fm: audio frames arrive continuously while the SDR streams, even
+        # between squelch opens. Silence past the data-stream watchdog means no audio.
+        last = getattr(source, "_last_data_received_at", None)
+        timeout = getattr(source, "_watchdog_timeout_seconds", 300.0)
+        producing = last is not None and (time.monotonic() - last) <= timeout
+
+    gain = getattr(source, "_gain", None)
+    if gain is None:
+        gain = getattr(source, "gain", None)
+    if isinstance(gain, str):
+        try:
+            gain = float(gain) if "." in gain else int(gain)
+        except ValueError:
+            pass
+
+    squelch = getattr(source, "_squelch_snr_db", None)
+    if squelch is None:
+        squelch = _squelch_snr
+
+    return {
+        "running": bool(running),
+        "producing_audio": bool(producing),
+        "gain": gain,
+        "squelch_snr_db": squelch,
+    }
+
+
+def build_status_strip(stats: Optional[dict], entries: Optional[list], now: Optional[float] = None) -> dict:
+    """Build receiver status and last-hour audit totals for the main dashboard tabs."""
+    scanner = (stats or {}).get("scanner") or {}
+    current_time = time.time() if now is None else float(now)
+    opened = kept = 0
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        entry_time = _status_entry_time(entry)
+        if entry_time is None or not current_time - 3600 <= entry_time <= current_time:
+            continue
+        opened += 1
+        if entry.get("passed") is True or entry.get("outcome") == "passed":
+            kept += 1
+    return {
+        "alive": bool(scanner.get("running")) and bool(scanner.get("producing_audio")),
+        "gain": scanner.get("gain"),
+        "squelch_snr_db": scanner.get("squelch_snr_db"),
+        "opened": opened,
+        "kept": kept,
+        "dropped": opened - kept,
+    }
+
+
 STATIC_DIR = Path(__file__).parent / "static"
 
 # Track the compose file version baked into this image.
@@ -157,6 +250,7 @@ _startup_warnings: list = []
 _get_segment_warnings = None  # callable returning {code: {count, last_seen}}
 _dashboard_token: str = ""  # Auth token for mutative endpoints
 _get_pipeline_stats = None  # callable returning pipeline stats dict
+_get_audit_entries = None  # callable returning recent quality-gate entries
 _rem_checkin = None  # REMCheckIn instance for diagnostic dump trigger
 _auto_dump_sent: bool = False  # one-shot: only auto-send one dump per container lifetime
 _pending_notifications: list = []  # Server-pushed notifications from NodusRF
@@ -439,6 +533,26 @@ def create_app() -> FastAPI:
                 status["pipeline"] = {"error": "Health server unreachable"}
 
         return JSONResponse(status)
+
+    @app.get("/api/status-strip")
+    async def get_status_strip():
+        """Receiver alive, gain, squelch in dB SNR, and last-hour open counts."""
+        stats = {}
+        entries = []
+        if _get_pipeline_stats:
+            try:
+                stats = _get_pipeline_stats() or {}
+            except Exception:
+                stats = {}
+        if _get_audit_entries:
+            try:
+                try:
+                    entries = _get_audit_entries(limit=500) or []
+                except TypeError:
+                    entries = _get_audit_entries() or []
+            except Exception:
+                entries = []
+        return JSONResponse(build_status_strip(stats, entries, now=time.time()))
 
     @app.get("/api/spectrum")
     async def get_spectrum():
@@ -1543,7 +1657,7 @@ def start_dashboard(
     """
     global _store, _cache, _health_url, _node_id, _squelch_snr, _timezone, _metro, _env_path
     global _startup_warnings, _get_segment_warnings, _dashboard_token
-    global _get_pipeline_stats, _rem_checkin
+    global _get_pipeline_stats, _get_audit_entries, _rem_checkin
     _store = store
     _cache = cache
     _health_url = f"http://127.0.0.1:{health_port}"
@@ -1560,6 +1674,7 @@ def start_dashboard(
 
     # Pipeline stats + REM check-in for auto-diagnostics
     _get_pipeline_stats = kwargs.pop("get_pipeline_stats", None)
+    _get_audit_entries = kwargs.pop("get_audit_entries", None)
     _rem_checkin = kwargs.pop("rem_checkin", None)
 
     # Env path for settings editor
