@@ -19,6 +19,14 @@ This project is licensed under the [GNU General Public License v3.0](LICENSE).
 
 ## Quick Start
 
+### What you need
+
+- An RTL-SDR dongle and a Linux host (x86_64 or arm64) with internet access and USB access to the dongle.
+- Nodus Edge software from https://github.com/nodusrf/nodus-edge. The one-line installer below downloads the software and installs Docker if needed; manual setup requires Docker Engine and Docker Compose.
+- On Windows, use an Ubuntu WSL2 capture host with the RTL-SDR attached to it. Docker Desktop USB/IP passthrough is suitable for smoke tests only, not as the capture host.
+
+See [USB Permissions (Linux)](#usb-permissions-linux) for device access setup.
+
 ### One-line install
 
 ```bash
